@@ -51,7 +51,7 @@ uniform float u_shlen;     // cast shadow length (px); 0 = off
 uniform float u_time;      // seconds (wobble animation)
 uniform float u_wobble;    // field distortion amplitude (em)
 uniform float u_bevel;     // topo height-ramp half-width (px); plateau inside
-uniform vec3 u_tcol, u_scol, u_shcol; // relief base, specular, cast shadow
+uniform vec3 u_scol, u_shcol; // topo highlight, topo shadow/darken
 in vec2 v_em;
 in vec2 v_px;
 flat in vec2 v_prim;
@@ -185,12 +185,12 @@ void main() {
   float alpha;
   vec3 col;
   if (u_topo == 1) {
-    // Heightmap emboss. h = render intensity (0 flat outside, 1 flat plateau,
-    // ramp across +-u_bevel px). Gradient by difference of offset height
-    // samples (DoG); shade = dot(gradient, light angle) — angle only, no
-    // distance term. Flat areas (g = 0) are untouched by the light.
+    // Heightmap emboss — NO paint. h = render intensity (0 flat outside,
+    // 1 flat plateau, ramp across +-u_bevel px). Gradient by difference of
+    // offset height samples (DoG); shade = dot(gradient, light angle) — angle
+    // only. Flat areas (g = 0), plateau and bg alike, stay pure background;
+    // slopes only lighten or darken whatever the bg is. Blind emboss.
     float bw = u_bevel / v_scale;     // em
-    alpha = smoothstep(0.75, -0.75, (sd - bw) / gm); // crisp AA at the bevel base
     float hC = smoothstep(bw, -bw, sd);             // this pixel's height
     float e = u_bevel;                              // sample offset (px)
     vec2 g = 0.5 * vec2(hgt(vec2(e, 0.0)) - hgt(vec2(-e, 0.0)),
@@ -199,8 +199,8 @@ void main() {
       ? normalize(u_mouse - v_px)
       : normalize(u_light.xy);
     float s = dot(-g, Ldir) * 2.2;                  // + = slope faces the light
-    vec3 base = mix(u_tcol, u_scol, clamp(s, 0.0, 1.0) * 0.9);
-    base = mix(base, u_shcol, clamp(-s, 0.0, 1.0) * 0.85);
+    float hl = clamp(s, 0.0, 1.0) * 0.9;            // lighten toward u_scol
+    float dk = clamp(-s, 0.0, 1.0) * 0.7;           // darken toward u_shcol
     float sh = 0.0;
     if (u_shlen > 0.0) {
       // cast shadow: march toward the light; anything taller on the way
@@ -209,9 +209,11 @@ void main() {
         sh = max(sh, hgt(Ldir * u_shlen * 0.25 * float(j)));
       sh *= 0.55 * (1.0 - hC);
     }
-    base = mix(base, u_shcol, sh);                  // shadow on the slopes
-    col = base * alpha + u_shcol * sh * (1.0 - alpha); // and on the bg beyond
-    alpha = alpha + sh * (1.0 - alpha);
+    dk = 1.0 - (1.0 - dk) * (1.0 - sh);             // slope dark + cast shadow
+    // premultiplied over bg: bg*(1-dk) survives, darken tints toward u_shcol,
+    // highlight adds on top
+    col = u_scol * hl * (1.0 - dk) + u_shcol * dk;
+    alpha = dk;
   } else {
     alpha = smoothstep(0.75, -0.75, sdpx);
     col = (u_outline > 0.0 ? u_ocol : u_fill) * alpha;
@@ -302,7 +304,7 @@ export class SdfTextRenderer {
     for (let i = 1; i <= 5; i++) gl.vertexAttribDivisor(i, 1);
     this.u = {};
     for (const n of ["u_view", "u_pad", "u_shear", "u_font", "u_mode", "u_weight", "u_outline", "u_glow", "u_fill", "u_ocol", "u_gcol",
-      "u_smink", "u_topo", "u_lightMouse", "u_light", "u_mouse", "u_shlen", "u_time", "u_wobble", "u_bevel", "u_tcol", "u_scol", "u_shcol"])
+      "u_smink", "u_topo", "u_lightMouse", "u_light", "u_mouse", "u_shlen", "u_time", "u_wobble", "u_bevel", "u_scol", "u_shcol"])
       this.u[n] = gl.getUniformLocation(prog, n);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
@@ -404,7 +406,6 @@ export class SdfTextRenderer {
     gl.uniform1f(this.u.u_time, opts.time ?? 0);
     gl.uniform1f(this.u.u_wobble, wobble);
     gl.uniform1f(this.u.u_bevel, bevel);
-    gl.uniform3fv(this.u.u_tcol, opts.tcol || t.relief.rgb);
     gl.uniform3fv(this.u.u_scol, opts.scol || t.ink.rgb);
     gl.uniform3fv(this.u.u_shcol, opts.shcol || t.shadow.rgb);
     gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count);
