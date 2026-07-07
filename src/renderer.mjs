@@ -14,6 +14,7 @@ uniform vec2 u_view;
 uniform float u_pad;               // quad padding (em)
 uniform float u_shear;             // italic
 out vec2 v_em;
+out vec2 v_px;
 flat out vec2 v_prim;
 flat out float v_scale;
 void main() {
@@ -22,6 +23,7 @@ void main() {
   v_prim = prim;
   v_scale = pen.z;
   vec2 px = pen.xy + vec2(em.x + u_shear * em.y, -em.y) * pen.z;
+  v_px = px;
   gl_Position = vec4((px / u_view * 2.0 - 1.0) * vec2(1, -1), 0, 1);
 }`;
 
@@ -34,7 +36,18 @@ uniform float u_weight;    // half stroke width (em)
 uniform float u_outline;   // outline half width (em); 0 = fill
 uniform float u_glow;      // glow strength 0..1
 uniform vec3 u_fill, u_ocol, u_gcol;
+uniform float u_smink;     // smooth-min k (em) between glyphs in row mode; 0 = hard min
+uniform int u_topo;        // 1 = heightmap relief shading (no fill color)
+uniform int u_lightMouse;  // 1 = point light at u_mouse; 0 = directional u_light
+uniform vec3 u_light;      // directional light, canvas space (x right, y down, z at viewer)
+uniform vec2 u_mouse;      // mouse (canvas px, y-down)
+uniform float u_lmz;       // mouse-light height above canvas (px)
+uniform float u_time;      // seconds (wobble animation)
+uniform float u_wobble;    // field distortion amplitude (em)
+uniform float u_contour;   // isoline strength 0..1 (outside glyph)
+uniform vec3 u_tcol, u_ccol, u_scol; // relief base, contour, specular
 in vec2 v_em;
+in vec2 v_px;
 flat in vec2 v_prim;
 flat in float v_scale;
 out vec4 frag;
@@ -100,29 +113,61 @@ float glyphDist(vec2 p, int off, int n) {
   return d;
 }
 
+float smin(float a, float b, float k) { // polynomial smooth min (k > 0)
+  float h = clamp(0.5 + 0.5 * (b - a) / k, 0.0, 1.0);
+  return mix(b, a, h) - k * h * (1.0 - h);
+}
+
 void main() {
+  // ---- field stage (effects here reshape the distance field itself) ----
+  vec2 p = v_em;
+  if (u_wobble > 0.0) {
+    p += u_wobble * vec2(
+      sin(p.y * 13.0 + u_time * 2.1) + 0.5 * sin(p.x * 27.0 - u_time * 1.4),
+      sin(p.x * 15.0 + u_time * 1.7) + 0.5 * sin(p.y * 24.0 + u_time * 1.2));
+  }
   float d;                            // em units; skeleton offset already applied
   if (u_mode == 1) {
-    // union all glyphs of the row: each glyph keeps its own cuts, then min
+    // union all glyphs of the row: each glyph keeps its own cuts, then min/smin
     int roff = int(v_prim.x), rn = int(v_prim.y);
     d = 1e9;
     for (int i = 0; i < rn; i++) {
       vec4 g = texelFetch(u_rows, ivec2((roff + i) % ${TEXW}, (roff + i) / ${TEXW}), 0);
-      d = min(d, glyphDist(v_em - g.zw, int(g.x), int(g.y)));
+      float gd = glyphDist(p - g.zw, int(g.x), int(g.y));
+      d = u_smink > 0.0 ? smin(d, gd, u_smink) : min(d, gd);
     }
   } else {
-    d = glyphDist(v_em, int(v_prim.x), int(v_prim.y));
+    d = glyphDist(p, int(v_prim.x), int(v_prim.y));
   }
+  // ---- shade stage (effects here only change how the field becomes color) ----
   float aa = 0.75 / v_scale;          // ~0.75px smoothing, in em
-  vec3 col = vec3(0.0);
-  float alpha = 0.0;
-  if (u_outline > 0.0) {
-    float od = abs(d) - u_outline;
-    alpha = smoothstep(aa, -aa, od);
-    col = u_ocol * alpha;
+  float sd = u_outline > 0.0 ? abs(d) - u_outline : d;
+  float alpha = smoothstep(aa, -aa, sd);
+  vec3 col;
+  if (u_topo == 1) {
+    // field depth as heightmap: dome profile peaking at the skeleton,
+    // lit relief only — no glyph color.
+    float r = u_outline > 0.0 ? u_outline : max(u_weight, 0.02);
+    float q = clamp(-sd / r, 0.0, 1.0);
+    vec2 g2 = vec2(dFdx(sd), -dFdy(sd));            // canvas space (y-down), em/px
+    vec3 n = normalize(vec3(2.4 * (1.0 - q) * v_scale * g2, 1.0));
+    vec3 L = u_lightMouse == 1
+      ? normalize(vec3(u_mouse - v_px, u_lmz))
+      : normalize(u_light);
+    float dif = clamp(dot(n, L), 0.0, 1.0);
+    float spec = pow(clamp(dot(n, normalize(L + vec3(0, 0, 1))), 0.0, 1.0), 32.0);
+    col = (u_tcol * (0.28 + 0.82 * dif) + u_scol * spec * 0.5) * alpha;
   } else {
-    alpha = smoothstep(aa, -aa, d);
-    col = u_fill * alpha;
+    col = (u_outline > 0.0 ? u_ocol : u_fill) * alpha;
+  }
+  if (u_contour > 0.0 && d > aa) {    // isolines of the field, outside the glyph
+    float sp = 0.085;                 // ring spacing (em)
+    float t = fract(d / sp);
+    float rd = min(t, 1.0 - t) * sp;  // em distance to nearest isoline
+    float ca = u_contour * (1.0 - smoothstep(0.0, max(aa, 0.006), rd))
+             * exp(-d * 4.5) * (1.0 - smoothstep(0.34, 0.5, d)); // fade out before quad edge
+    col += u_ccol * ca * (1.0 - alpha);
+    alpha = max(alpha, ca);
   }
   if (u_glow > 0.0) {
     float g = u_glow * exp(-max(d, 0.0) * 18.0);
@@ -212,7 +257,8 @@ export class SdfTextRenderer {
     gl.vertexAttribPointer(3, 2, gl.FLOAT, false, 36, 28);
     for (let i = 1; i <= 3; i++) gl.vertexAttribDivisor(i, 1);
     this.u = {};
-    for (const n of ["u_view", "u_pad", "u_shear", "u_font", "u_rows", "u_mode", "u_weight", "u_outline", "u_glow", "u_fill", "u_ocol", "u_gcol"])
+    for (const n of ["u_view", "u_pad", "u_shear", "u_font", "u_rows", "u_mode", "u_weight", "u_outline", "u_glow", "u_fill", "u_ocol", "u_gcol",
+      "u_smink", "u_topo", "u_lightMouse", "u_light", "u_mouse", "u_lmz", "u_time", "u_wobble", "u_contour", "u_tcol", "u_ccol", "u_scol"])
       this.u[n] = gl.getUniformLocation(prog, n);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
@@ -316,7 +362,9 @@ export class SdfTextRenderer {
     const weight = opts.weight ?? this.built.metrics.weight;
     const outline = opts.outline ?? 0;
     const glow = opts.glow ?? 0;
-    gl.uniform1f(this.u.u_pad, weight + outline + (glow > 0 ? 0.22 : 0.03) + 0.06);
+    const clump = opts.clump ?? 0, wobble = opts.wobble ?? 0, contour = opts.contour ?? 0;
+    gl.uniform1f(this.u.u_pad, weight + outline + (glow > 0 ? 0.22 : 0.03) + 0.06
+      + (contour > 0 ? 0.5 : 0) + wobble * 1.6 + clump * 0.5);
     gl.uniform1f(this.u.u_shear, opts.shear ?? 0);
     gl.uniform1f(this.u.u_weight, weight);
     gl.uniform1f(this.u.u_outline, outline);
@@ -324,6 +372,18 @@ export class SdfTextRenderer {
     gl.uniform3fv(this.u.u_fill, opts.fill || t.ink.rgb);
     gl.uniform3fv(this.u.u_ocol, opts.ocol || t.outline.rgb);
     gl.uniform3fv(this.u.u_gcol, opts.gcol || t.glow.rgb);
+    gl.uniform1f(this.u.u_smink, clump);
+    gl.uniform1i(this.u.u_topo, opts.topo ? 1 : 0);
+    gl.uniform1i(this.u.u_lightMouse, opts.mouseLight ? 1 : 0);
+    gl.uniform3fv(this.u.u_light, opts.light || [-0.55, -0.7, 0.62]);
+    gl.uniform2fv(this.u.u_mouse, opts.mouse || [0, 0]);
+    gl.uniform1f(this.u.u_lmz, opts.lightHeight ?? c.width * 0.25);
+    gl.uniform1f(this.u.u_time, opts.time ?? 0);
+    gl.uniform1f(this.u.u_wobble, wobble);
+    gl.uniform1f(this.u.u_contour, contour);
+    gl.uniform3fv(this.u.u_tcol, opts.tcol || t.relief.rgb);
+    gl.uniform3fv(this.u.u_ccol, opts.ccol || t.guide.rgb);
+    gl.uniform3fv(this.u.u_scol, opts.scol || t.ink.rgb);
     gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count);
   }
 }

@@ -29,7 +29,12 @@
     <label>glow <span id="v-glow"></span><input id="glow" type="range" min="0" max="1" step="0.01" value="0" /></label>
     <label>italic <span id="v-shear"></span><input id="shear" type="range" min="-0.3" max="0.3" step="0.01" value="0" /></label>
     <label>size <span id="v-size"></span><input id="size" type="range" min="10" max="160" step="1" value="46" /></label>
-    <label><input id="perRow" type="checkbox" /> one instance per row<br /><span style="float:none">(SDF union — outlines merge)</span></label>
+    <label>clump <span id="v-clump"></span><input id="clump" type="range" min="0" max="0.3" step="0.005" value="0" /></label>
+    <label>wobble <span id="v-wobble"></span><input id="wobble" type="range" min="0" max="0.05" step="0.001" value="0" /></label>
+    <label>contours <span id="v-contour"></span><input id="contour" type="range" min="0" max="1" step="0.01" value="0" /></label>
+    <label><input id="perRow" type="checkbox" /> one instance per row<br /><span style="float:none">(SDF union — outlines merge; clump needs this)</span></label>
+    <label><input id="topo" type="checkbox" /> topography<br /><span style="float:none">(field as heightmap, lit relief)</span></label>
+    <label style="padding-left:18px"><input id="mouseLight" type="checkbox" /> mouse light</label>
     <div class="note">Every glyph is a skeleton of line segments and quadratic béziers; the letterform is the set of points within <i>weight</i> of the skeleton. One shader, resolution-independent, variable weight for free.</div>
   </div>
   <div id="stage"><canvas id="cv"></canvas></div>
@@ -45,14 +50,35 @@ const built = buildFont(font);
 const cv = document.getElementById("cv");
 const R = new SdfTextRenderer(cv, built, theme);
 
-const params = { weight: 0.045, outline: 0, glow: 0, shear: 0, size: 46 };
+const params = { weight: 0.045, outline: 0, glow: 0, shear: 0, size: 46, clump: 0, wobble: 0, contour: 0 };
 for (const k of Object.keys(params)) {
   const el = document.getElementById(k);
-  el.addEventListener("input", () => { params[k] = +el.value; render(); });
+  el.addEventListener("input", () => { params[k] = +el.value; kick(); });
 }
-params.perRow = false;
-const perRowEl = document.getElementById("perRow");
-perRowEl.addEventListener("input", () => { params.perRow = perRowEl.checked; render(); });
+for (const k of ["perRow", "topo", "mouseLight"]) {
+  params[k] = false;
+  const el = document.getElementById(k);
+  el.addEventListener("input", () => { params[k] = el.checked; kick(); });
+}
+// URL params override any control, e.g. ?topo=1&clump=0.15&perRow=1
+for (const [k, v] of new URLSearchParams(location.search)) {
+  if (!(k in params)) continue;
+  const el = document.getElementById(k);
+  if (typeof params[k] === "boolean") { params[k] = v !== "0"; el.checked = params[k]; }
+  else { params[k] = +v; el.value = v; }
+}
+let mouse = [0, 0];
+const stage = document.getElementById("stage");
+stage.addEventListener("mousemove", (e) => {
+  const r = cv.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+  mouse = [(e.clientX - r.left) * dpr, (e.clientY - r.top) * dpr];
+  if (params.topo && params.mouseLight) kick();
+});
+// redraw once per frame; keep looping while wobble animates
+let raf = 0;
+const t0 = performance.now();
+function kick() { if (!raf) raf = requestAnimationFrame(frame); }
+function frame() { raf = 0; render(); if (params.wobble > 0) kick(); }
 
 const UC = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 const LC = "abcdefghijklmnopqrstuvwxyz";
@@ -93,19 +119,26 @@ function render() {
     y += s2 * 1.4;
   }
   const hCss = y + 40;
-  cv.width = Math.round(wCss * dpr); cv.height = Math.round(hCss * dpr);
-  cv.style.width = wCss + "px"; cv.style.height = hCss + "px";
+  const W = Math.round(wCss * dpr), H = Math.round(hCss * dpr);
+  if (cv.width !== W || cv.height !== H) {
+    cv.width = W; cv.height = H;
+    cv.style.width = wCss + "px"; cv.style.height = hCss + "px";
+  }
   const sc = (r) => ({ ...r, x: r.x * dpr, y: r.y * dpr, size: r.size * dpr });
   const scaled = runs.map(sc);
-  // header in accent color, weight fixed; body follows sliders
-  const pr = params.perRow;
-  R.draw(scaled.slice(0, 1), { weight: 0.052, fill: theme.accent.rgb, shear: params.shear, perRow: pr });
-  R.draw(scaled.slice(1), { clear: false, weight: params.weight, outline: params.outline, glow: params.glow, shear: params.shear, perRow: pr });
-  for (const f of fx) R.draw(f.runs.map(sc), { clear: false, perRow: pr, ...f.opts });
-  for (const k of ["weight", "outline", "glow", "shear", "size"])
+  // header in accent color, weight fixed; body follows sliders.
+  // shared = stackable effects, applied to every draw
+  const shared = { perRow: params.perRow, shear: params.shear,
+    clump: params.clump, wobble: params.wobble, contour: params.contour,
+    topo: params.topo, mouseLight: params.mouseLight, mouse,
+    time: (performance.now() - t0) / 1000 };
+  R.draw(scaled.slice(0, 1), { ...shared, weight: 0.052, fill: theme.accent.rgb });
+  R.draw(scaled.slice(1), { ...shared, clear: false, weight: params.weight, outline: params.outline, glow: params.glow });
+  for (const f of fx) R.draw(f.runs.map(sc), { ...shared, clear: false, ...f.opts });
+  for (const k of ["weight", "outline", "glow", "shear", "size", "clump", "wobble", "contour"])
     document.getElementById("v-" + k).textContent = params[k];
 }
-window.addEventListener("resize", render);
+window.addEventListener("resize", kick);
 render();
 
 // ---------------- self-test mode (?test=1) ----------------

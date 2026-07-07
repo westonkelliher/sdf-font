@@ -29,6 +29,7 @@ const def = {
   glow:    [0.75,  0.15,  75],
   outline: [0.85,  0.05,  75],
   guide:   [0.42,  0.04,  265],
+  relief:  [0.64,  0.008, 265],  // neutral clay for topography shading
 };
 
 export const theme = {};       // { name: {rgb:[r,g,b], css:"rgb(...)"} }

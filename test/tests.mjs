@@ -11,15 +11,20 @@ export async function runTests(font, theme, buildFont, SdfTextRenderer) {
   function render(ch, opts = {}) {
     R.draw([{ text: ch, x: PX, y: PY, size: opts.size || GS, tracking: opts.tracking || 0 }],
       { bg: [0, 0, 0], fill: [1, 1, 1], weight: opts.weight ?? font.metrics.weight,
-        outline: opts.outline ?? 0, glow: 0, shear: opts.shear ?? 0, perRow: opts.perRow ?? false });
+        outline: opts.outline ?? 0, glow: 0, shear: opts.shear ?? 0, perRow: opts.perRow ?? false,
+        clump: opts.clump ?? 0, wobble: opts.wobble ?? 0, contour: opts.contour ?? 0,
+        topo: opts.topo ?? false, mouseLight: opts.mouseLight ?? false, mouse: opts.mouse,
+        time: opts.time ?? 0, tcol: opts.tcol, ccol: opts.ccol });
     gl.readPixels(0, 0, SZ, SZ, gl.RGBA, gl.UNSIGNED_BYTE, buf);
     // stats (note: readPixels rows are bottom-up; flip y)
     let cov = 0, minx = SZ, miny = SZ, maxx = -1, maxy = -1, cx = 0, cyTop = 0, nTop = 0, cyBot = 0, nBot = 0;
     const grid = new Float32Array(144); // 12x12 signature
     const inked = new Uint8Array(SZ * SZ);
+    const red = new Uint8Array(SZ * SZ);
     for (let ry = 0; ry < SZ; ry++) {
       const y = SZ - 1 - ry;
       for (let x = 0; x < SZ; x++) {
+        red[y * SZ + x] = buf[(ry * SZ + x) * 4];
         if (buf[(ry * SZ + x) * 4] > 60) {
           inked[y * SZ + x] = 1; cov++; cx += x;
           if (x < minx) minx = x; if (x > maxx) maxx = x;
@@ -29,8 +34,15 @@ export async function runTests(font, theme, buildFont, SdfTextRenderer) {
         }
       }
     }
-    return { cov, grid, inked, bbox: [minx, miny, maxx, maxy],
+    return { cov, grid, inked, red, bbox: [minx, miny, maxx, maxy],
       topCx: nTop ? cyTop / nTop : 0, botCx: nBot ? cyBot / nBot : 0 };
+  }
+  // mean/std of red channel over a pixel mask
+  function maskStats(red, mask) {
+    let n = 0, s = 0, s2 = 0;
+    for (let i = 0; i < SZ * SZ; i++) if (mask[i]) { n++; s += red[i]; s2 += red[i] * red[i]; }
+    const mean = n ? s / n : 0;
+    return { n, mean, std: n ? Math.sqrt(Math.max(0, s2 / n - mean * mean)) : 0 };
   }
 
   const chars = Object.keys(font.glyphs);
@@ -152,6 +164,43 @@ export async function runTests(font, theme, buildFont, SdfTextRenderer) {
   const uni = render("oo", { ...ov, perRow: true });
   check("perrow_outline_union", uni.cov < sep.cov * 0.97 && uni.cov > 100,
     `perglyph=${sep.cov} perrow=${uni.cov}`);
+
+  // 11. clump (smooth-min) bulges the union between glyphs in row mode
+  const c0 = render("oo", { size: 70, tracking: -0.05, perRow: true });
+  const c1 = render("oo", { size: 70, tracking: -0.05, perRow: true, clump: 0.2 });
+  check("clump_smin", c1.cov > c0.cov + 30, `min=${c0.cov} smin=${c1.cov}`);
+
+  // 12. topography: same footprint but shaded (variance over the flat glyph's core)
+  const flat = render("O");
+  const core = new Uint8Array(SZ * SZ);
+  for (let i = 0; i < SZ * SZ; i++) core[i] = flat.red[i] >= 250 ? 1 : 0;
+  const topo = render("O", { topo: true, tcol: [1, 1, 1] });
+  const fS = maskStats(flat.red, core), tS = maskStats(topo.red, core);
+  check("topo_relief", fS.n > 400 && fS.std < 4 && tS.std > 12 &&
+    Math.abs(topo.cov - flat.cov) < flat.cov * 0.25,
+    `core=${fS.n} flatstd=${fS.std.toFixed(1)} topostd=${tS.std.toFixed(1)} cov=${flat.cov}/${topo.cov}`);
+
+  // 13. mouse light: light position changes the shading
+  const lit = (mx) => render("O", { topo: true, tcol: [1, 1, 1], mouseLight: true, mouse: [mx, PY] });
+  const La = lit(0), Lb = lit(SZ);
+  let ldiff = 0, ln = 0;
+  for (let i = 0; i < SZ * SZ; i++) if (core[i]) { ldiff += Math.abs(La.red[i] - Lb.red[i]); ln++; }
+  check("mouse_light", ln > 0 && ldiff / ln > 8, `meandiff=${(ldiff / ln).toFixed(1)}`);
+
+  // 14. wobble distorts the field
+  const w0 = render("H"), w1 = render("H", { wobble: 0.04, time: 0.8 });
+  let wd = 0;
+  for (let i = 0; i < SZ * SZ; i++) if (w0.inked[i] !== w1.inked[i]) wd++;
+  check("wobble", w1.cov > 100 && wd > w0.cov * 0.04, `cov=${w0.cov} diffpx=${wd}`);
+
+  // 15. contour isolines add rings outside the glyph
+  const co = render("O", { contour: 1, ccol: [1, 1, 1] });
+  check("contours", co.cov > flat.cov * 1.4, `fill=${flat.cov} contours=${co.cov}`);
+
+  // 16. effects stack: row union + clump + topo + wobble + contours
+  const st = render("no", { size: 70, perRow: true, clump: 0.15, topo: true, tcol: [1, 1, 1],
+    wobble: 0.02, time: 0.5, contour: 0.6, ccol: [1, 1, 1] });
+  check("effects_stack", st.cov > 150, `cov=${st.cov}`);
 
   res.glyphCount = chars.length;
   return res;
