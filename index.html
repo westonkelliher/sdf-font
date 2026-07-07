@@ -29,10 +29,11 @@
     <label>glow <span id="v-glow"></span><input id="glow" type="range" min="0" max="1" step="0.01" value="0" /></label>
     <label>italic <span id="v-shear"></span><input id="shear" type="range" min="-0.3" max="0.3" step="0.01" value="0" /></label>
     <label>size <span id="v-size"></span><input id="size" type="range" min="10" max="160" step="1" value="46" /></label>
+    <label>spacing <span id="v-spacing"></span><input id="spacing" type="range" min="-0.5" max="0.5" step="0.005" value="0" /></label>
     <label>clump <span id="v-clump"></span><input id="clump" type="range" min="0" max="0.3" step="0.005" value="0" /></label>
     <label>wobble <span id="v-wobble"></span><input id="wobble" type="range" min="0" max="0.05" step="0.001" value="0" /></label>
     <label>contours <span id="v-contour"></span><input id="contour" type="range" min="0" max="1" step="0.01" value="0" /></label>
-    <label><input id="perRow" type="checkbox" /> one instance per row<br /><span style="float:none">(SDF union — outlines merge; clump needs this)</span></label>
+    <label><input id="merge" type="checkbox" /> merge neighbors<br /><span style="float:none">(SDF union of overlapping glyphs; clump needs this)</span></label>
     <label><input id="topo" type="checkbox" /> topography<br /><span style="float:none">(field as heightmap, lit relief)</span></label>
     <label style="padding-left:18px"><input id="mouseLight" type="checkbox" /> mouse light</label>
     <div class="note">Every glyph is a skeleton of line segments and quadratic béziers; the letterform is the set of points within <i>weight</i> of the skeleton. One shader, resolution-independent, variable weight for free.</div>
@@ -50,17 +51,17 @@ const built = buildFont(font);
 const cv = document.getElementById("cv");
 const R = new SdfTextRenderer(cv, built, theme);
 
-const params = { weight: 0.045, outline: 0, glow: 0, shear: 0, size: 46, clump: 0, wobble: 0, contour: 0 };
+const params = { weight: 0.045, outline: 0, glow: 0, shear: 0, size: 46, spacing: 0, clump: 0, wobble: 0, contour: 0 };
 for (const k of Object.keys(params)) {
   const el = document.getElementById(k);
   el.addEventListener("input", () => { params[k] = +el.value; kick(); });
 }
-for (const k of ["perRow", "topo", "mouseLight"]) {
+for (const k of ["merge", "topo", "mouseLight"]) {
   params[k] = false;
   const el = document.getElementById(k);
   el.addEventListener("input", () => { params[k] = el.checked; kick(); });
 }
-// URL params override any control, e.g. ?topo=1&clump=0.15&perRow=1
+// URL params override any control, e.g. ?topo=1&clump=0.15&merge=1
 for (const [k, v] of new URLSearchParams(location.search)) {
   if (!(k in params)) continue;
   const el = document.getElementById(k);
@@ -93,7 +94,7 @@ function render() {
   const s = params.size;
   let y = 90;
   const runs = [];
-  const push = (text, size, dy) => { runs.push({ text, x: 40, y, size }); y += dy; };
+  const push = (text, size, dy) => { runs.push({ text, x: 40, y, size, tracking: params.spacing }); y += dy; };
   push("Fieldline", 92, 116);
   push(UC, s, s * 1.45);
   push(LC, s, s * 1.45);
@@ -128,14 +129,14 @@ function render() {
   const scaled = runs.map(sc);
   // header in accent color, weight fixed; body follows sliders.
   // shared = stackable effects, applied to every draw
-  const shared = { perRow: params.perRow, shear: params.shear,
+  const shared = { merge: params.merge, shear: params.shear,
     clump: params.clump, wobble: params.wobble, contour: params.contour,
     topo: params.topo, mouseLight: params.mouseLight, mouse,
     time: (performance.now() - t0) / 1000 };
   R.draw(scaled.slice(0, 1), { ...shared, weight: 0.052, fill: theme.accent.rgb });
   R.draw(scaled.slice(1), { ...shared, clear: false, weight: params.weight, outline: params.outline, glow: params.glow });
   for (const f of fx) R.draw(f.runs.map(sc), { ...shared, clear: false, ...f.opts });
-  for (const k of ["weight", "outline", "glow", "shear", "size", "clump", "wobble", "contour"])
+  for (const k of ["weight", "outline", "glow", "shear", "size", "spacing", "clump", "wobble", "contour"])
     document.getElementById("v-" + k).textContent = params[k];
 }
 window.addEventListener("resize", kick);

@@ -11,7 +11,7 @@ export async function runTests(font, theme, buildFont, SdfTextRenderer) {
   function render(ch, opts = {}) {
     R.draw([{ text: ch, x: PX, y: PY, size: opts.size || GS, tracking: opts.tracking || 0 }],
       { bg: [0, 0, 0], fill: [1, 1, 1], weight: opts.weight ?? font.metrics.weight,
-        outline: opts.outline ?? 0, glow: 0, shear: opts.shear ?? 0, perRow: opts.perRow ?? false,
+        outline: opts.outline ?? 0, glow: 0, shear: opts.shear ?? 0, merge: opts.merge ?? false,
         clump: opts.clump ?? 0, wobble: opts.wobble ?? 0, contour: opts.contour ?? 0,
         topo: opts.topo ?? false, mouseLight: opts.mouseLight ?? false, mouse: opts.mouse,
         time: opts.time ?? 0, tcol: opts.tcol, ccol: opts.ccol });
@@ -151,23 +151,30 @@ export async function runTests(font, theme, buildFont, SdfTextRenderer) {
   const kerned = R.measure("To", 100), unkerned = R.measure("T", 100) + R.measure("o", 100);
   check("kerning", kerned < unkerned - 3, `To=${kerned.toFixed(1)} vs T+o=${unkerned.toFixed(1)}`);
 
-  // 9. per-row instancing renders the same ink as per-glyph (non-overlapping text)
+  // 9. merge mode renders the same ink as per-glyph (non-overlapping text)
   const pgA = render("nx", { size: 70 });
-  const prA = render("nx", { size: 70, perRow: true });
+  const prA = render("nx", { size: 70, merge: true });
   let diff9 = 0;
   for (let i = 0; i < SZ * SZ; i++) if (pgA.inked[i] !== prA.inked[i]) diff9++;
-  check("perrow_matches_perglyph", diff9 < pgA.cov * 0.03, `cov=${pgA.cov} diffpx=${diff9}`);
+  check("merge_matches_perglyph", diff9 < pgA.cov * 0.03, `cov=${pgA.cov} diffpx=${diff9}`);
 
-  // 10. per-row union: overlapping outlines merge (interior arcs vanish → less ink)
+  // 10. merge union: overlapping outlines merge (interior arcs vanish → less ink)
   const ov = { outline: 0.012, tracking: -0.3, size: 70 };
   const sep = render("oo", ov);
-  const uni = render("oo", { ...ov, perRow: true });
-  check("perrow_outline_union", uni.cov < sep.cov * 0.97 && uni.cov > 100,
-    `perglyph=${sep.cov} perrow=${uni.cov}`);
+  const uni = render("oo", { ...ov, merge: true });
+  check("merge_outline_union", uni.cov < sep.cov * 0.97 && uni.cov > 100,
+    `perglyph=${sep.cov} merge=${uni.cov}`);
 
-  // 11. clump (smooth-min) bulges the union between glyphs in row mode
-  const c0 = render("oo", { size: 70, tracking: -0.05, perRow: true });
-  const c1 = render("oo", { size: 70, tracking: -0.05, perRow: true, clump: 0.2 });
+  // 10b. pixel ownership leaves no seams: overlapping fill matches per-glyph
+  const fs = render("oo", { tracking: -0.3, size: 70 });
+  const fm = render("oo", { tracking: -0.3, size: 70, merge: true });
+  let seam = 0;
+  for (let i = 0; i < SZ * SZ; i++) if (fs.inked[i] !== fm.inked[i]) seam++;
+  check("merge_fill_seamless", seam < fs.cov * 0.02, `cov=${fs.cov} diffpx=${seam}`);
+
+  // 11. clump (smooth-min) bulges the union between glyphs in merge mode
+  const c0 = render("oo", { size: 70, tracking: -0.05, merge: true });
+  const c1 = render("oo", { size: 70, tracking: -0.05, merge: true, clump: 0.2 });
   check("clump_smin", c1.cov > c0.cov + 30, `min=${c0.cov} smin=${c1.cov}`);
 
   // 12. topography: same footprint but shaded (variance over the flat glyph's core)
@@ -197,8 +204,8 @@ export async function runTests(font, theme, buildFont, SdfTextRenderer) {
   const co = render("O", { contour: 1, ccol: [1, 1, 1] });
   check("contours", co.cov > flat.cov * 1.4, `fill=${flat.cov} contours=${co.cov}`);
 
-  // 16. effects stack: row union + clump + topo + wobble + contours
-  const st = render("no", { size: 70, perRow: true, clump: 0.15, topo: true, tcol: [1, 1, 1],
+  // 16. effects stack: merge union + clump + topo + wobble + contours
+  const st = render("no", { size: 70, merge: true, clump: 0.15, topo: true, tcol: [1, 1, 1],
     wobble: 0.02, time: 0.5, contour: 0.6, ccol: [1, 1, 1] });
   check("effects_stack", st.cov > 150, `cov=${st.cov}`);
 
