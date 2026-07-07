@@ -10,17 +10,23 @@ layout(location=0) in vec2 quad;
 layout(location=1) in vec3 pen;    // pen x,y (px), px-per-em
 layout(location=2) in vec4 bbox;   // glyph bbox (em)
 layout(location=3) in vec2 prim;   // offset, count
+layout(location=4) in vec3 lnb;    // left neighbor: offset, count (0 = none), dx (em)
+layout(location=5) in vec3 rnb;    // right neighbor: same
 uniform vec2 u_view;
 uniform float u_pad;               // quad padding (em)
 uniform float u_shear;             // italic
 out vec2 v_em;
 out vec2 v_px;
 flat out vec2 v_prim;
+flat out vec3 v_lnb;
+flat out vec3 v_rnb;
 flat out float v_scale;
 void main() {
   vec2 em = mix(bbox.xy - u_pad, bbox.zw + u_pad, quad);
   v_em = em;
   v_prim = prim;
+  v_lnb = lnb;
+  v_rnb = rnb;
   v_scale = pen.z;
   vec2 px = pen.xy + vec2(em.x + u_shear * em.y, -em.y) * pen.z;
   v_px = px;
@@ -30,8 +36,7 @@ void main() {
 const FS = `#version 300 es
 precision highp float;
 uniform sampler2D u_font;
-uniform sampler2D u_rows;  // neighbor table: (primOff, primCount, dxEm, dyEm); entry 0 = self
-uniform int u_mode;        // 0 = plain per-glyph, 1 = union with overlapping neighbors
+uniform int u_mode;        // 0 = plain per-glyph, 1 = union with left+right neighbors
 uniform float u_weight;    // half stroke width (em)
 uniform float u_outline;   // outline half width (em); 0 = fill
 uniform float u_glow;      // glow strength 0..1
@@ -49,6 +54,8 @@ uniform vec3 u_tcol, u_ccol, u_scol; // relief base, contour, specular
 in vec2 v_em;
 in vec2 v_px;
 flat in vec2 v_prim;
+flat in vec3 v_lnb;
+flat in vec3 v_rnb;
 flat in float v_scale;
 out vec4 frag;
 
@@ -129,24 +136,23 @@ void main() {
       sin(q.y * 13.0 + u_time * 2.1) + 0.5 * sin(q.x * 27.0 - u_time * 1.4),
       sin(q.x * 15.0 + u_time * 1.7) + 0.5 * sin(q.y * 24.0 + u_time * 1.2));
   }
-  float d;                            // em units; skeleton offset already applied
-  bool own = true;
+  float d = glyphDist(p, int(v_prim.x), int(v_prim.y));
+  bool own = true;                    // em units; skeleton offset already applied
   if (u_mode == 1) {
-    // union self (entry 0) with overlapping neighbors; each glyph keeps its own
-    // cuts. The nearest glyph owns the pixel so overlaps draw exactly once.
-    int roff = int(v_prim.x), rn = int(v_prim.y);
+    // union self with immediate left/right glyphs (each keeps its own cuts);
+    // the nearest glyph owns the pixel so overlaps draw exactly once.
     float eps = 0.5 / v_scale;        // ~half px; ties double-draw (opaque) not drop
-    vec4 g0 = texelFetch(u_rows, ivec2(roff % ${TEXW}, roff / ${TEXW}), 0);
-    float dSelf = glyphDist(p, int(g0.x), int(g0.y));
-    d = dSelf;
-    for (int i = 1; i < rn; i++) {
-      vec4 g = texelFetch(u_rows, ivec2((roff + i) % ${TEXW}, (roff + i) / ${TEXW}), 0);
-      float gd = glyphDist(p - g.zw, int(g.x), int(g.y));
+    float dSelf = d;
+    if (v_lnb.y > 0.5) {
+      float gd = glyphDist(p - vec2(v_lnb.z, 0.0), int(v_lnb.x), int(v_lnb.y));
       if (gd < dSelf - eps) own = false;
       d = u_smink > 0.0 ? smin(d, gd, u_smink) : min(d, gd);
     }
-  } else {
-    d = glyphDist(p, int(v_prim.x), int(v_prim.y));
+    if (v_rnb.y > 0.5) {
+      float gd = glyphDist(p - vec2(v_rnb.z, 0.0), int(v_rnb.x), int(v_rnb.y));
+      if (gd < dSelf - eps) own = false;
+      d = u_smink > 0.0 ? smin(d, gd, u_smink) : min(d, gd);
+    }
   }
   // ---- shade stage (effects here only change how the field becomes color) ----
   float aa = 0.75 / v_scale;          // ~0.75px smoothing, in em
@@ -245,12 +251,6 @@ export class SdfTextRenderer {
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, TEXW, built.rows, 0, gl.RGBA, gl.FLOAT, built.data);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-    // neighbor table texture (uploaded per draw in merge mode)
-    this.rowTex = gl.createTexture();
-    gl.bindTexture(gl.TEXTURE_2D, this.rowTex);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, 1, 1, 0, gl.RGBA, gl.FLOAT, new Float32Array(4));
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
     // unit quad
     const quad = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, quad);
@@ -261,83 +261,56 @@ export class SdfTextRenderer {
     gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
     this.inst = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, this.inst);
-    for (let i = 1; i <= 3; i++) gl.enableVertexAttribArray(i);
-    gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 36, 0);
-    gl.vertexAttribPointer(2, 4, gl.FLOAT, false, 36, 12);
-    gl.vertexAttribPointer(3, 2, gl.FLOAT, false, 36, 28);
-    for (let i = 1; i <= 3; i++) gl.vertexAttribDivisor(i, 1);
+    for (let i = 1; i <= 5; i++) gl.enableVertexAttribArray(i);
+    gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 60, 0);
+    gl.vertexAttribPointer(2, 4, gl.FLOAT, false, 60, 12);
+    gl.vertexAttribPointer(3, 2, gl.FLOAT, false, 60, 28);
+    gl.vertexAttribPointer(4, 3, gl.FLOAT, false, 60, 36);
+    gl.vertexAttribPointer(5, 3, gl.FLOAT, false, 60, 48);
+    for (let i = 1; i <= 5; i++) gl.vertexAttribDivisor(i, 1);
     this.u = {};
-    for (const n of ["u_view", "u_pad", "u_shear", "u_font", "u_rows", "u_mode", "u_weight", "u_outline", "u_glow", "u_fill", "u_ocol", "u_gcol",
+    for (const n of ["u_view", "u_pad", "u_shear", "u_font", "u_mode", "u_weight", "u_outline", "u_glow", "u_fill", "u_ocol", "u_gcol",
       "u_smink", "u_topo", "u_lightMouse", "u_light", "u_mouse", "u_lmz", "u_time", "u_wobble", "u_contour", "u_tcol", "u_ccol", "u_scol"])
       this.u[n] = gl.getUniformLocation(prog, n);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
   }
 
-  // layout text; returns Float32Array of instances (9 floats each) + count.
-  // merge: still one instance per glyph, but each instance points into a
-  // neighbor table (4 floats per entry: primOff, primCount, dxEm, dyEm;
-  // entry 0 = self, rest = same-line glyphs whose padded bboxes overlap)
-  // returned as `rows`. padEm must match the shader's u_pad.
-  layout(runs, merge = false, padEm = 0) {
-    if (merge) return this.layoutNeighbors(runs, padEm);
+  // layout text; returns Float32Array of instances (15 floats each) + count:
+  // pen(3) bbox(4) prim(2) left(off,count,dxEm) right(off,count,dxEm).
+  // Neighbors are the adjacent glyphs in the same word (spaces and newlines
+  // break the chain); count 0 = none. Only used by the shader in merge mode.
+  layout(runs) {
     // runs: [{text, x, y, size, tracking?}]  y = baseline of first line (px)
     const m = this.built.metrics;
     const out = [];
+    let word = [];
+    const flush = () => {
+      for (let i = 0; i < word.length; i++) {
+        const a = word[i], l = word[i - 1], r = word[i + 1];
+        out.push(a.px, a.py, a.size, a.gi.bbox[0], a.gi.bbox[1], a.gi.bbox[2], a.gi.bbox[3],
+          a.gi.off, a.gi.count,
+          l ? l.gi.off : 0, l ? l.gi.count : 0, l ? (l.px - a.px) / a.size : 0,
+          r ? r.gi.off : 0, r ? r.gi.count : 0, r ? (r.px - a.px) / a.size : 0);
+      }
+      word = [];
+    };
     for (const r of runs) {
       let px = r.x, py = r.y, prev = "";
       const tr = r.tracking || 0;
       for (const ch of r.text) {
-        if (ch === "\n") { px = r.x; py += (r.lineHeight || m.linegap) * r.size; prev = ""; continue; }
-        if (ch === " ") { px += m.space * r.size; prev = ""; continue; }
+        if (ch === "\n") { flush(); px = r.x; py += (r.lineHeight || m.linegap) * r.size; prev = ""; continue; }
+        if (ch === " ") { flush(); px += m.space * r.size; prev = ""; continue; }
         const gi = this.built.table[ch];
-        if (!gi) { px += m.space * r.size; prev = ""; continue; }
+        if (!gi) { flush(); px += m.space * r.size; prev = ""; continue; }
         px += (this.built.kern[prev + ch] || 0) * r.size;
-        out.push(px, py, r.size, gi.bbox[0], gi.bbox[1], gi.bbox[2], gi.bbox[3], gi.off, gi.count);
+        word.push({ px, py, size: r.size, gi });
         px += (gi.adv + tr) * r.size;
         prev = ch;
       }
+      flush();
     }
-    return { data: new Float32Array(out), count: out.length / 9 };
-  }
-
-  layoutNeighbors(runs, padEm) {
-    const m = this.built.metrics;
-    const inst = [], rows = [];
-    for (const r of runs) {
-      let px = r.x, py = r.y, prev = "";
-      const tr = r.tracking || 0;
-      let line = [];
-      const lines = [line];
-      for (const ch of r.text) {
-        if (ch === "\n") { px = r.x; py += (r.lineHeight || m.linegap) * r.size; prev = ""; lines.push(line = []); continue; }
-        if (ch === " ") { px += m.space * r.size; prev = ""; continue; }
-        const gi = this.built.table[ch];
-        if (!gi) { px += m.space * r.size; prev = ""; continue; }
-        px += (this.built.kern[prev + ch] || 0) * r.size;
-        line.push({ px, py, gi });
-        px += (gi.adv + tr) * r.size;
-        prev = ch;
-      }
-      const pad = padEm * r.size;
-      for (const L of lines) {
-        for (const a of L) {
-          const off = rows.length / 4;
-          rows.push(a.gi.off, a.gi.count, 0, 0);
-          let n = 1;
-          for (const b of L) {
-            if (b === a) continue;
-            if (b.px + (b.gi.bbox[0]) * r.size - pad < a.px + (a.gi.bbox[2]) * r.size + pad &&
-                b.px + (b.gi.bbox[2]) * r.size + pad > a.px + (a.gi.bbox[0]) * r.size - pad) {
-              rows.push(b.gi.off, b.gi.count, (b.px - a.px) / r.size, (a.py - b.py) / r.size);
-              n++;
-            }
-          }
-          inst.push(a.px, a.py, r.size, a.gi.bbox[0], a.gi.bbox[1], a.gi.bbox[2], a.gi.bbox[3], off, n);
-        }
-      }
-    }
-    return { data: new Float32Array(inst), count: inst.length / 9, rows: new Float32Array(rows) };
+    return { data: new Float32Array(out), count: out.length / 15 };
   }
 
   measure(text, size, tracking = 0) {
@@ -359,7 +332,7 @@ export class SdfTextRenderer {
     const clump = opts.clump ?? 0, wobble = opts.wobble ?? 0, contour = opts.contour ?? 0;
     const pad = weight + outline + (glow > 0 ? 0.22 : 0.03) + 0.06
       + (contour > 0 ? 0.5 : 0) + wobble * 1.6 + clump * 0.5;
-    const { data, count, rows } = this.layout(runs, merge, pad);
+    const { data, count } = this.layout(runs);
     const c = gl.canvas;
     gl.viewport(0, 0, c.width, c.height);
     if (opts.clear !== false) {
@@ -372,15 +345,6 @@ export class SdfTextRenderer {
     gl.bindVertexArray(this.vao);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.inst);
     gl.bufferData(gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW);
-    gl.activeTexture(gl.TEXTURE1);
-    gl.bindTexture(gl.TEXTURE_2D, this.rowTex);
-    if (merge && rows.length) {
-      const h = Math.ceil(rows.length / 4 / TEXW);
-      const rdata = new Float32Array(TEXW * h * 4);
-      rdata.set(rows);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, TEXW, h, 0, gl.RGBA, gl.FLOAT, rdata);
-    }
-    gl.uniform1i(this.u.u_rows, 1);
     gl.uniform1i(this.u.u_mode, merge ? 1 : 0);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.tex);
