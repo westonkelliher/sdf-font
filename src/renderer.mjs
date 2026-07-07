@@ -199,8 +199,8 @@ void main() {
       ? normalize(u_mouse - v_px)
       : normalize(u_light.xy);
     float s = dot(-g, Ldir) * 2.2;                  // + = slope faces the light
-    float hl = clamp(s, 0.0, 1.0) * 0.9;            // lighten toward u_scol
-    float dk = clamp(-s, 0.0, 1.0) * 0.7;           // darken toward u_shcol
+    float hl = clamp(s, 0.0, 1.0) * 0.22;           // faint sheen toward u_scol
+    float dk = clamp(-s, 0.0, 1.0) * 0.8;           // darken toward u_shcol
     float sh = 0.0;
     if (u_shlen > 0.0) {
       // cast shadow: march toward the light; anything taller on the way

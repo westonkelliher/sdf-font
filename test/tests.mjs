@@ -258,7 +258,7 @@ export async function runTests(font, theme, buildFont, SdfTextRenderer) {
   check("bevel_width", s5 > s075 * 1.5 && s075 > 30, `bevel0.75=${s075}px bevel5=${s5}px`);
 
   // 14. mouse light: opposite mouse positions flip the rim shading
-  const lit = (mx) => render("O", { topo: true, mouseLight: true, mouse: [mx, PY] });
+  const lit = (mx) => render("O", { topo: true, mouseLight: true, mouse: [mx, PY], bg: [0.5, 0.5, 0.5] });
   const La = lit(0), Lb = lit(SZ);
   let ldiff = 0, ln = 0;
   for (let i = 0; i < SZ * SZ; i++) if (rim[i]) { ldiff += Math.abs(La.red[i] - Lb.red[i]); ln++; }
@@ -289,8 +289,10 @@ export async function runTests(font, theme, buildFont, SdfTextRenderer) {
 
   // 17. effects stack: merge union + clump + topo mesa + wobble
   const st = render("no", { size: 70, merge: true, clump: 0.15, topo: true,
-    wobble: 0.02, time: 0.5, bevel: 3 });
-  check("effects_stack", st.cov > 150, `cov=${st.cov}`);
+    wobble: 0.02, time: 0.5, bevel: 3, bg: [0.5, 0.5, 0.5] });
+  let stN = 0;
+  for (let i = 0; i < SZ * SZ; i++) if (Math.abs(st.red[i] - 127.5) > 20) stN++;
+  check("effects_stack", stN > 150, `offbg=${stN}`);
 
   res.glyphCount = chars.length;
   return res;

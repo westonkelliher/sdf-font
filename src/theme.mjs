@@ -19,7 +19,7 @@ function oklchToSrgb(L, C, Hdeg) {
 }
 
 const def = {
-  bg:      [0.185, 0.018, 265],
+  bg:      [0.24,  0.018, 265],
   panel:   [0.24,  0.022, 265],
   panelHi: [0.30,  0.026, 265],
   ink:     [0.93,  0.012, 90],
@@ -29,7 +29,7 @@ const def = {
   glow:    [0.75,  0.15,  75],
   outline: [0.85,  0.05,  75],
   guide:   [0.42,  0.04,  265],
-  shadow:  [0.10,  0.012, 265],  // topography shadow/darken
+  shadow:  [0.035, 0.006, 265],  // topography shadow/darken (near-black)
 };
 
 export const theme = {};       // { name: {rgb:[r,g,b], css:"rgb(...)"} }
