@@ -401,8 +401,24 @@ const adv = (right) => +(right + W + SB).toFixed(3);
   g[">"] = { adv: 0.48, prims: [seg(0.08, 0.44, 0.395, 0.26), seg(0.395, 0.26, 0.08, 0.08)] };
 }
 
+// ---- kerning (em adjustments for problem pairs) -----------------------------
+const kern = {};
+const K = (lefts, rights, v) => {
+  for (const a of lefts) for (const b of rights) kern[a + b] = v;
+};
+K("T", "aceorsuvwyz", -0.062); K("T", ".,", -0.05);
+K("Y", "aceoqsu", -0.055); K("Y", ".,", -0.06);
+K("V", "aceoq", -0.038); K("VWvw", ".,", -0.05);
+K("W", "aceoq", -0.025);
+K("FP", "aceoq", -0.025); K("FP", ".,", -0.09);
+K("L", "TVWY", -0.05); K("A", "TVWY", -0.05);
+K("TVWY", "A", -0.05);
+K("r", ".,", -0.045);
+K("f", ".,", -0.03);
+
 export const font = {
   name: "Fieldline",
   metrics: { cap: CAP, xh: XH, asc: ASC, desc: DESC, weight: W, linegap: 1.3, space: 0.26 },
+  kern,
   glyphs: g,
 };

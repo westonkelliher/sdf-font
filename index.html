@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Fieldline — SDF-defined font</title>
+<style>
+  * { margin: 0; box-sizing: border-box; }
+  body { background: var(--bg); color: var(--ink); font: 14px/1.5 system-ui, sans-serif; }
+  #wrap { display: flex; min-height: 100vh; }
+  #panel { width: 240px; padding: 18px 16px; background: var(--panel); flex: none; }
+  #panel h1 { font-size: 17px; margin-bottom: 2px; color: var(--accent); }
+  #panel .sub { color: var(--inkDim); font-size: 12px; margin-bottom: 18px; }
+  #panel label { display: block; margin-top: 14px; font-size: 12px; color: var(--inkDim); }
+  #panel label span { float: right; color: var(--ink); }
+  #panel input[type=range] { width: 100%; accent-color: var(--accent); }
+  #panel .note { margin-top: 22px; font-size: 11.5px; color: var(--inkDim); }
+  #stage { flex: 1; overflow: auto; }
+  canvas { display: block; }
+  #test-results { display: none; white-space: pre; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="panel">
+    <h1>Fieldline</h1>
+    <div class="sub">a font defined by signed distance fields</div>
+    <label>weight <span id="v-weight"></span><input id="weight" type="range" min="0.015" max="0.095" step="0.001" value="0.045" /></label>
+    <label>outline <span id="v-outline"></span><input id="outline" type="range" min="0" max="0.05" step="0.001" value="0" /></label>
+    <label>glow <span id="v-glow"></span><input id="glow" type="range" min="0" max="1" step="0.01" value="0" /></label>
+    <label>italic <span id="v-shear"></span><input id="shear" type="range" min="-0.3" max="0.3" step="0.01" value="0" /></label>
+    <label>size <span id="v-size"></span><input id="size" type="range" min="10" max="160" step="1" value="46" /></label>
+    <div class="note">Every glyph is a skeleton of line segments and quadratic béziers; the letterform is the set of points within <i>weight</i> of the skeleton. One shader, resolution-independent, variable weight for free.</div>
+  </div>
+  <div id="stage"><canvas id="cv"></canvas></div>
+</div>
+<div id="test-results"></div>
+<script type="module">
+import { font } from "./font/glyphs.mjs";
+import { theme, applyCssVars } from "./src/theme.mjs";
+import { buildFont, SdfTextRenderer } from "./src/renderer.mjs";
+
+applyCssVars();
+const built = buildFont(font);
+const cv = document.getElementById("cv");
+const R = new SdfTextRenderer(cv, built, theme);
+
+const params = { weight: 0.045, outline: 0, glow: 0, shear: 0, size: 46 };
+for (const k of Object.keys(params)) {
+  const el = document.getElementById(k);
+  el.addEventListener("input", () => { params[k] = +el.value; render(); });
+}
+
+const UC = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+const LC = "abcdefghijklmnopqrstuvwxyz";
+const DG = "0123456789";
+const PU = ".,:;!? '\"()[]-_+=/\\*#%&@<>";
+const PANGRAM = "Sphinx of black quartz, judge my vow!";
+const PARA = "The quick brown fox jumps over the lazy dog. Grumpy wizards\nmake toxic brew for the evil queen and jack; 42 vexed zebras\nquietly picked 137 bright flowers by the frozen quay.";
+
+function render() {
+  const dpr = window.devicePixelRatio || 1;
+  const wCss = Math.max(760, document.getElementById("stage").clientWidth);
+  const s = params.size;
+  let y = 90;
+  const runs = [];
+  const push = (text, size, dy) => { runs.push({ text, x: 40, y, size }); y += dy; };
+  push("Fieldline", 92, 116);
+  push(UC, s, s * 1.45);
+  push(LC, s, s * 1.45);
+  push(DG + "  " + PU, s * 0.94, s * 1.6);
+  push(PANGRAM, s * 0.8, s * 1.15);
+  push("Two Very Watchful Yaks Type Fast.", s * 0.8, s * 1.3);
+  y += 8;
+  push(PARA, 24, 24 * 1.35 * 3 + 26);
+  // effects showcase: one distance field, many styles
+  const fx = [];
+  {
+    const s2 = 54; let x = 40;
+    for (const w of [0.018, 0.03, 0.045, 0.065, 0.088]) {
+      fx.push({ runs: [{ text: "Aa", x, y, size: s2 }], opts: { weight: w } });
+      x += R.measure("Aa", s2) + 26;
+    }
+    x += 20;
+    fx.push({ runs: [{ text: "outline", x, y, size: s2 }], opts: { outline: 0.014, fill: theme.accent2.rgb } });
+    x += R.measure("outline", s2) + 42;
+    fx.push({ runs: [{ text: "glow", x, y, size: s2 }], opts: { glow: 0.9, fill: theme.accent.rgb } });
+    x += R.measure("glow", s2) + 46;
+    fx.push({ runs: [{ text: "italic", x, y, size: s2 }], opts: { shear: 0.22 } });
+    y += s2 * 1.4;
+  }
+  const hCss = y + 40;
+  cv.width = Math.round(wCss * dpr); cv.height = Math.round(hCss * dpr);
+  cv.style.width = wCss + "px"; cv.style.height = hCss + "px";
+  const sc = (r) => ({ ...r, x: r.x * dpr, y: r.y * dpr, size: r.size * dpr });
+  const scaled = runs.map(sc);
+  // header in accent color, weight fixed; body follows sliders
+  R.draw(scaled.slice(0, 1), { weight: 0.052, fill: theme.accent.rgb, shear: params.shear });
+  R.draw(scaled.slice(1), { clear: false, weight: params.weight, outline: params.outline, glow: params.glow, shear: params.shear });
+  for (const f of fx) R.draw(f.runs.map(sc), { clear: false, ...f.opts });
+  for (const k of Object.keys(params))
+    document.getElementById("v-" + k).textContent = params[k];
+}
+window.addEventListener("resize", render);
+render();
+
+// ---------------- self-test mode (?test=1) ----------------
+if (new URLSearchParams(location.search).has("test")) {
+  const { runTests } = await import("./test/tests.mjs");
+  runTests(font, theme, buildFont, SdfTextRenderer).then((res) => {
+    document.getElementById("test-results").textContent = JSON.stringify(res, null, 1);
+    document.title = res.pass ? "PASS" : "FAIL";
+  }).catch((e) => {
+    document.getElementById("test-results").textContent = "ERROR " + (e.stack || e);
+    document.title = "FAIL";
+  });
+}
+</script>
+</body>
+</html>
