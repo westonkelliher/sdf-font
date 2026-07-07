@@ -30,6 +30,7 @@ const def = {
   outline: [0.85,  0.05,  75],
   guide:   [0.42,  0.04,  265],
   relief:  [0.64,  0.008, 265],  // neutral clay for topography shading
+  shadow:  [0.10,  0.012, 265],  // topography cast shadow
 };
 
 export const theme = {};       // { name: {rgb:[r,g,b], css:"rgb(...)"} }

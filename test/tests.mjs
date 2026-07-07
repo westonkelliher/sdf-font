@@ -10,11 +10,11 @@ export async function runTests(font, theme, buildFont, SdfTextRenderer) {
 
   function render(ch, opts = {}) {
     R.draw([{ text: ch, x: PX, y: PY, size: opts.size || GS, tracking: opts.tracking || 0 }],
-      { bg: [0, 0, 0], fill: [1, 1, 1], weight: opts.weight ?? font.metrics.weight,
+      { bg: opts.bg || [0, 0, 0], fill: [1, 1, 1], weight: opts.weight ?? font.metrics.weight,
         outline: opts.outline ?? 0, glow: 0, shear: opts.shear ?? 0, merge: opts.merge ?? false,
-        clump: opts.clump ?? 0, wobble: opts.wobble ?? 0, contour: opts.contour ?? 0,
+        clump: opts.clump ?? 0, wobble: opts.wobble ?? 0, bevel: opts.bevel ?? 0.75,
         topo: opts.topo ?? false, mouseLight: opts.mouseLight ?? false, mouse: opts.mouse,
-        time: opts.time ?? 0, tcol: opts.tcol, ccol: opts.ccol });
+        light: opts.light, time: opts.time ?? 0, tcol: opts.tcol });
     gl.readPixels(0, 0, SZ, SZ, gl.RGBA, gl.UNSIGNED_BYTE, buf);
     // stats (note: readPixels rows are bottom-up; flip y)
     let cov = 0, minx = SZ, miny = SZ, maxx = -1, maxy = -1, cx = 0, cyTop = 0, nTop = 0, cyBot = 0, nBot = 0;
@@ -44,6 +44,22 @@ export async function runTests(font, theme, buildFont, SdfTextRenderer) {
     const mean = n ? s / n : 0;
     return { n, mean, std: n ? Math.sqrt(Math.max(0, s2 / n - mean * mean)) : 0 };
   }
+  function morph(mask, iters, grow) { // erode (grow=0) / dilate (grow=1) ~1px per iter
+    let m = mask;
+    for (let k = 0; k < iters; k++) {
+      const o = new Uint8Array(SZ * SZ);
+      for (let y = 1; y < SZ - 1; y++) for (let x = 1; x < SZ - 1; x++) {
+        const i = y * SZ + x;
+        const hit = grow
+          ? m[i] || m[i - 1] || m[i + 1] || m[i - SZ] || m[i + SZ]
+          : m[i] && m[i - 1] && m[i + 1] && m[i - SZ] && m[i + SZ];
+        o[i] = hit ? 1 : 0;
+      }
+      m = o;
+    }
+    return m;
+  }
+  const erode = (m, n) => morph(m, n, 0), dilate = (m, n) => morph(m, n, 1);
 
   const chars = Object.keys(font.glyphs);
   const res = { pass: true, checks: {} };
@@ -177,36 +193,85 @@ export async function runTests(font, theme, buildFont, SdfTextRenderer) {
   const c1 = render("oo", { size: 70, tracking: -0.05, merge: true, clump: 0.2 });
   check("clump_smin", c1.cov > c0.cov + 30, `min=${c0.cov} smin=${c1.cov}`);
 
-  // 12. topography: same footprint but shaded (variance over the flat glyph's core)
+  // masks shared by the topo checks: flat 'O' core (plateau) and rim (bevel zone)
   const flat = render("O");
   const core = new Uint8Array(SZ * SZ);
   for (let i = 0; i < SZ * SZ; i++) core[i] = flat.red[i] >= 250 ? 1 : 0;
-  const topo = render("O", { topo: true, tcol: [1, 1, 1] });
-  const fS = maskStats(flat.red, core), tS = maskStats(topo.red, core);
-  check("topo_relief", fS.n > 400 && fS.std < 4 && tS.std > 12 &&
-    Math.abs(topo.cov - flat.cov) < flat.cov * 0.25,
-    `core=${fS.n} flatstd=${fS.std.toFixed(1)} topostd=${tS.std.toFixed(1)} cov=${flat.cov}/${topo.cov}`);
+  const plateau = erode(core, 3);                    // safely inside the bevel
+  const rim = new Uint8Array(SZ * SZ);
+  for (let i = 0; i < SZ * SZ; i++) rim[i] = flat.inked[i] && !plateau[i] ? 1 : 0;
+  // 12. topography mesa: flat plateau; bevel rim brighter windward. Uses the
+  // convex stem 'l' — position splits fail on glyphs with counters ('O'),
+  // where leeward *inner* edges face the light and cancel the asymmetry.
+  const BV = 2; // test bevel (px): band wide enough to dominate the rim mask
+  const flatL = render("l");
+  const coreL = new Uint8Array(SZ * SZ);
+  for (let i = 0; i < SZ * SZ; i++) coreL[i] = flatL.red[i] >= 250 ? 1 : 0;
+  const platL = erode(coreL, 3);                       // sd < -3px: inside the bevel
+  const dilL = dilate(flatL.inked, BV);                // out to the bevel base
+  let dilN = 0;
+  for (let i = 0; i < SZ * SZ; i++) dilN += dilL[i];
+  const cxL = (flatL.bbox[0] + flatL.bbox[2]) / 2;
+  const topoL = render("l", { topo: true, tcol: [1, 1, 1], bevel: BV });
+  const pS = maskStats(topoL.red, platL);
+  // vertical stem: the light's x-component lights the left flank, darkens the
+  // right — split the bevel band by x only (y-position says nothing about the
+  // outward normal on a tall shape)
+  let wS = 0, wN = 0, eS = 0, eN = 0;
+  for (let i = 0; i < SZ * SZ; i++) if (dilL[i] && !platL[i]) {
+    const dx = i % SZ - cxL;
+    if (dx < -3) { wS += topoL.red[i]; wN++; }
+    else if (dx > 3) { eS += topoL.red[i]; eN++; }
+  }
+  const rimAsym = wS / Math.max(wN, 1) - eS / Math.max(eN, 1);
+  check("topo_mesa", pS.n > 60 && pS.std < 8 && rimAsym > 40 &&
+    Math.abs(topoL.cov - dilN) < dilN * 0.15,
+    `plateau n=${pS.n} std=${pS.std.toFixed(1)} rimAsym=${rimAsym.toFixed(1)} cov=${topoL.cov} vs dil=${dilN}`);
 
-  // 13. mouse light: light position changes the shading
+  // 13. bevel width: wider bevel = wider sloped band (pixels off the plateau shade)
+  const slopeN = (b) => {
+    const r = render("O", { topo: true, tcol: [1, 1, 1], bevel: b });
+    const pm = maskStats(r.red, plateau).mean;
+    let n = 0;
+    for (let i = 0; i < SZ * SZ; i++) if (r.inked[i] && Math.abs(r.red[i] - pm) > 25) n++;
+    return n;
+  };
+  const s075 = slopeN(0.75), s5 = slopeN(5);
+  check("bevel_width", s5 > s075 * 1.5 && s075 > 30, `bevel0.75=${s075}px bevel5=${s5}px`);
+
+  // 14. mouse light: opposite mouse positions flip the rim shading
   const lit = (mx) => render("O", { topo: true, tcol: [1, 1, 1], mouseLight: true, mouse: [mx, PY] });
   const La = lit(0), Lb = lit(SZ);
   let ldiff = 0, ln = 0;
-  for (let i = 0; i < SZ * SZ; i++) if (core[i]) { ldiff += Math.abs(La.red[i] - Lb.red[i]); ln++; }
-  check("mouse_light", ln > 0 && ldiff / ln > 8, `meandiff=${(ldiff / ln).toFixed(1)}`);
+  for (let i = 0; i < SZ * SZ; i++) if (rim[i]) { ldiff += Math.abs(La.red[i] - Lb.red[i]); ln++; }
+  check("mouse_light", ln > 0 && ldiff / ln > 10, `rim meandiff=${(ldiff / ln).toFixed(1)}`);
 
-  // 14. wobble distorts the field
+  // 15. cast shadow: on a gray bg, dark pixels (shadow + dark flank) pile up on
+  // the side away from the light, and flip with it ('l' again: convex)
+  const darkSides = (light) => {
+    const r = render("l", { topo: true, tcol: [1, 1, 1], bevel: 6, bg: [0.6, 0.6, 0.6], light });
+    let left = 0, right = 0;
+    for (let i = 0; i < SZ * SZ; i++) if (r.red[i] < 110) {
+      const dx = i % SZ - cxL;
+      if (dx > 4) right++; else if (dx < -4) left++;
+    }
+    return { left, right };
+  };
+  const sA = darkSides([-0.55, -0.7, 0.62]);           // light upper-left → dark right
+  const sB = darkSides([0.55, 0.7, 0.62]);             // light lower-right → dark left
+  check("cast_shadow", sA.right > 150 && sA.left < sA.right * 0.3 &&
+    sB.left > 150 && sB.right < sB.left * 0.3,
+    `A l/r=${sA.left}/${sA.right} | B l/r=${sB.left}/${sB.right}`);
+
+  // 16. wobble distorts the field
   const w0 = render("H"), w1 = render("H", { wobble: 0.04, time: 0.8 });
   let wd = 0;
   for (let i = 0; i < SZ * SZ; i++) if (w0.inked[i] !== w1.inked[i]) wd++;
   check("wobble", w1.cov > 100 && wd > w0.cov * 0.04, `cov=${w0.cov} diffpx=${wd}`);
 
-  // 15. contour isolines add rings outside the glyph
-  const co = render("O", { contour: 1, ccol: [1, 1, 1] });
-  check("contours", co.cov > flat.cov * 1.4, `fill=${flat.cov} contours=${co.cov}`);
-
-  // 16. effects stack: merge union + clump + topo + wobble + contours
+  // 17. effects stack: merge union + clump + topo mesa + wobble
   const st = render("no", { size: 70, merge: true, clump: 0.15, topo: true, tcol: [1, 1, 1],
-    wobble: 0.02, time: 0.5, contour: 0.6, ccol: [1, 1, 1] });
+    wobble: 0.02, time: 0.5, bevel: 3 });
   check("effects_stack", st.cov > 150, `cov=${st.cov}`);
 
   res.glyphCount = chars.length;

@@ -36,6 +36,7 @@ void main() {
 const FS = `#version 300 es
 precision highp float;
 uniform sampler2D u_font;
+uniform float u_shear;     // italic (needed to map canvas-px offsets back to em)
 uniform int u_mode;        // 0 = plain per-glyph, 1 = union with left+right neighbors
 uniform float u_weight;    // half stroke width (em)
 uniform float u_outline;   // outline half width (em); 0 = fill
@@ -49,8 +50,8 @@ uniform vec2 u_mouse;      // mouse (canvas px, y-down)
 uniform float u_lmz;       // mouse-light height above canvas (px)
 uniform float u_time;      // seconds (wobble animation)
 uniform float u_wobble;    // field distortion amplitude (em)
-uniform float u_contour;   // isoline strength 0..1 (outside glyph)
-uniform vec3 u_tcol, u_ccol, u_scol; // relief base, contour, specular
+uniform float u_bevel;     // topo height-ramp half-width (px); plateau inside
+uniform vec3 u_tcol, u_scol, u_shcol; // relief base, specular, cast shadow
 in vec2 v_em;
 in vec2 v_px;
 flat in vec2 v_prim;
@@ -125,19 +126,20 @@ float smin(float a, float b, float k) { // polynomial smooth min (k > 0)
   return mix(b, a, h) - k * h * (1.0 - h);
 }
 
-void main() {
-  // ---- field stage (effects here reshape the distance field itself) ----
-  vec2 p = v_em;
+// The whole field stage (wobble distortion + self/neighbor union), reusable so
+// the cast shadow can sample the same field at an offset point. p in em,
+// ppx = matching canvas-px point (wobble anchor in merge mode).
+float field(vec2 p, vec2 ppx, out bool own) {
+  own = true;
   if (u_wobble > 0.0) {
     // merge mode samples the noise in canvas space so neighboring instances
     // displace the shared field identically (glyph-local frames disagree)
-    vec2 q = u_mode == 1 ? v_px / v_scale : v_em;
+    vec2 q = u_mode == 1 ? ppx / v_scale : p;
     p += u_wobble * vec2(
       sin(q.y * 13.0 + u_time * 2.1) + 0.5 * sin(q.x * 27.0 - u_time * 1.4),
       sin(q.x * 15.0 + u_time * 1.7) + 0.5 * sin(q.y * 24.0 + u_time * 1.2));
   }
   float d = glyphDist(p, int(v_prim.x), int(v_prim.y));
-  bool own = true;                    // em units; skeleton offset already applied
   if (u_mode == 1) {
     // union self with immediate left/right glyphs (each keeps its own cuts);
     // the nearest glyph owns the pixel so overlaps draw exactly once.
@@ -154,35 +156,56 @@ void main() {
       d = u_smink > 0.0 ? smin(d, gd, u_smink) : min(d, gd);
     }
   }
+  return d;
+}
+
+void main() {
+  bool own;
+  float d = field(v_em, v_px, own);   // em units; skeleton offset already applied
   // ---- shade stage (effects here only change how the field becomes color) ----
   float aa = 0.75 / v_scale;          // ~0.75px smoothing, in em
   float sd = u_outline > 0.0 ? abs(d) - u_outline : d;
-  float alpha = smoothstep(aa, -aa, sd);
+  float alpha;
   vec3 col;
   if (u_topo == 1) {
-    // field depth as heightmap: dome profile peaking at the skeleton,
-    // lit relief only — no glyph color.
-    float r = u_outline > 0.0 ? u_outline : max(u_weight, 0.02);
-    float q = clamp(-sd / r, 0.0, 1.0);
+    // heightmap = render intensity: ramps 0->1 across a bevel of half-width
+    // u_bevel px, flat plateau everywhere inside. Lit relief only — no glyph
+    // color; silhouette keeps crisp standard AA at the bevel's outer base.
+    float bw = u_bevel / v_scale;     // em
+    float hpx = 1.5 * u_bevel;        // plateau height (px) — slope stays ~1.5:2
+    alpha = smoothstep(aa, -aa, sd - bw);
+    float t = clamp((bw - sd) / (2.0 * bw), 0.0, 1.0);
     vec2 g2 = vec2(dFdx(sd), -dFdy(sd));            // canvas space (y-down), em/px
-    vec3 n = normalize(vec3(2.4 * (1.0 - q) * v_scale * g2, 1.0));
+    vec3 n = normalize(vec3(4.5 * v_scale * t * (1.0 - t) * g2, 1.0));
     vec3 L = u_lightMouse == 1
       ? normalize(vec3(u_mouse - v_px, u_lmz))
       : normalize(u_light);
     float dif = clamp(dot(n, L), 0.0, 1.0);
     float spec = pow(clamp(dot(n, normalize(L + vec3(0, 0, 1))), 0.0, 1.0), 32.0);
     col = (u_tcol * (0.28 + 0.82 * dif) + u_scol * spec * 0.5) * alpha;
+    if (alpha < 1.0) {
+      // cast shadow: step toward the light at plateau height; if the ray hits
+      // the mesa, this background pixel is leeward. Reach capped for grazing light.
+      vec2 ldir = L.xy / max(L.z, 0.45);            // px sideways per px of height
+      float sh = 0.0;
+      bool o2;
+      for (int i = 1; i <= 2; i++) {
+        float h = hpx * 0.5 * float(i);
+        vec2 opx = ldir * h;
+        vec2 dem = vec2(opx.x + u_shear * opx.y, -opx.y) / v_scale; // px -> em
+        float d2 = field(v_em + dem, v_px + opx, o2);
+        float sd2 = u_outline > 0.0 ? abs(d2) - u_outline : d2;
+        float lim = -bw * (float(i) - 1.0);         // footprint shrinks with height
+        float soft = max(aa, 0.35 * h / v_scale);   // higher blocker = softer edge
+        sh = max(sh, smoothstep(soft, -soft, sd2 - lim));
+      }
+      float shA = 0.55 * sh * (1.0 - alpha);
+      col += u_shcol * shA;
+      alpha += shA;
+    }
   } else {
+    alpha = smoothstep(aa, -aa, sd);
     col = (u_outline > 0.0 ? u_ocol : u_fill) * alpha;
-  }
-  if (u_contour > 0.0 && d > aa) {    // isolines of the field, outside the glyph
-    float sp = 0.085;                 // ring spacing (em)
-    float t = fract(d / sp);
-    float rd = min(t, 1.0 - t) * sp;  // em distance to nearest isoline
-    float ca = u_contour * (1.0 - smoothstep(0.0, max(aa, 0.006), rd))
-             * exp(-d * 4.5) * (1.0 - smoothstep(0.34, 0.5, d)); // fade out before quad edge
-    col += u_ccol * ca * (1.0 - alpha);
-    alpha = max(alpha, ca);
   }
   if (u_glow > 0.0) {
     float g = u_glow * exp(-max(d, 0.0) * 18.0);
@@ -270,7 +293,7 @@ export class SdfTextRenderer {
     for (let i = 1; i <= 5; i++) gl.vertexAttribDivisor(i, 1);
     this.u = {};
     for (const n of ["u_view", "u_pad", "u_shear", "u_font", "u_mode", "u_weight", "u_outline", "u_glow", "u_fill", "u_ocol", "u_gcol",
-      "u_smink", "u_topo", "u_lightMouse", "u_light", "u_mouse", "u_lmz", "u_time", "u_wobble", "u_contour", "u_tcol", "u_ccol", "u_scol"])
+      "u_smink", "u_topo", "u_lightMouse", "u_light", "u_mouse", "u_lmz", "u_time", "u_wobble", "u_bevel", "u_tcol", "u_scol", "u_shcol"])
       this.u[n] = gl.getUniformLocation(prog, n);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
@@ -329,9 +352,14 @@ export class SdfTextRenderer {
     const weight = opts.weight ?? this.built.metrics.weight;
     const outline = opts.outline ?? 0;
     const glow = opts.glow ?? 0;
-    const clump = opts.clump ?? 0, wobble = opts.wobble ?? 0, contour = opts.contour ?? 0;
+    const clump = opts.clump ?? 0, wobble = opts.wobble ?? 0;
+    const bevel = opts.bevel ?? 0.75;   // px
+    // topo quads must also hold the bevel base + the longest cast shadow
+    // (reach <= 2.2 * height = 2.2 * 1.5 * bevel px), converted at the
+    // smallest glyph size in this draw
+    const minSize = opts.topo ? Math.min(...runs.map((r) => r.size)) : 1;
     const pad = weight + outline + (glow > 0 ? 0.22 : 0.03) + 0.06
-      + (contour > 0 ? 0.5 : 0) + wobble * 1.6 + clump * 0.5;
+      + wobble * 1.6 + clump * 0.5 + (opts.topo ? (bevel * 4.5) / minSize : 0);
     const { data, count } = this.layout(runs);
     const c = gl.canvas;
     gl.viewport(0, 0, c.width, c.height);
@@ -366,10 +394,10 @@ export class SdfTextRenderer {
     gl.uniform1f(this.u.u_lmz, opts.lightHeight ?? c.width * 0.25);
     gl.uniform1f(this.u.u_time, opts.time ?? 0);
     gl.uniform1f(this.u.u_wobble, wobble);
-    gl.uniform1f(this.u.u_contour, contour);
+    gl.uniform1f(this.u.u_bevel, bevel);
     gl.uniform3fv(this.u.u_tcol, opts.tcol || t.relief.rgb);
-    gl.uniform3fv(this.u.u_ccol, opts.ccol || t.guide.rgb);
     gl.uniform3fv(this.u.u_scol, opts.scol || t.ink.rgb);
+    gl.uniform3fv(this.u.u_shcol, opts.shcol || t.shadow.rgb);
     gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count);
   }
 }
