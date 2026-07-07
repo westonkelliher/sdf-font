@@ -32,7 +32,7 @@
     <label>spacing <span id="v-spacing"></span><input id="spacing" type="range" min="-0.5" max="0.5" step="0.005" value="0" /></label>
     <label>clump <span id="v-clump"></span><input id="clump" type="range" min="0" max="0.3" step="0.005" value="0" /></label>
     <label>wobble <span id="v-wobble"></span><input id="wobble" type="range" min="0" max="0.05" step="0.001" value="0" /></label>
-    <label><input id="merge" type="checkbox" /> merge neighbors<br /><span style="float:none">(SDF union of overlapping glyphs; clump needs this)</span></label>
+    <label><input id="merge" type="checkbox" checked /> merge neighbors<br /><span style="float:none">(SDF union of overlapping glyphs; clump needs this)</span></label>
     <label><input id="topo" type="checkbox" /> topography<br /><span style="float:none">(intensity as heightmap: DoG emboss + cast shadow)</span></label>
     <label style="padding-left:18px">bevel px <span id="v-bevel"></span><input id="bevel" type="range" min="0.5" max="8" step="0.25" value="0.75" /></label>
     <label style="padding-left:18px">shadow px <span id="v-shadow"></span><input id="shadow" type="range" min="0" max="40" step="0.5" value="2" /></label>
@@ -58,8 +58,8 @@ for (const k of Object.keys(params)) {
   el.addEventListener("input", () => { params[k] = +el.value; kick(); });
 }
 for (const k of ["merge", "topo", "mouseLight"]) {
-  params[k] = false;
   const el = document.getElementById(k);
+  params[k] = el.checked;
   el.addEventListener("input", () => { params[k] = el.checked; kick(); });
 }
 // URL params override any control, e.g. ?topo=1&clump=0.15&merge=1
