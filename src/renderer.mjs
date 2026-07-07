@@ -44,10 +44,10 @@ uniform float u_glow;      // glow strength 0..1
 uniform vec3 u_fill, u_ocol, u_gcol;
 uniform float u_smink;     // smooth-min k (em) between glyphs in merge mode; 0 = hard min
 uniform int u_topo;        // 1 = heightmap relief shading (no fill color)
-uniform int u_lightMouse;  // 1 = point light at u_mouse; 0 = directional u_light
-uniform vec3 u_light;      // directional light, canvas space (x right, y down, z at viewer)
+uniform int u_lightMouse;  // 1 = light angle from pixel toward u_mouse; 0 = u_light
+uniform vec3 u_light;      // directional light, canvas space (x right, y down; z unused)
 uniform vec2 u_mouse;      // mouse (canvas px, y-down)
-uniform float u_lmz;       // mouse-light height above canvas (px)
+uniform float u_shlen;     // cast shadow length (px); 0 = off
 uniform float u_time;      // seconds (wobble animation)
 uniform float u_wobble;    // field distortion amplitude (em)
 uniform float u_bevel;     // topo height-ramp half-width (px); plateau inside
@@ -159,52 +159,61 @@ float field(vec2 p, vec2 ppx, out bool own) {
   return d;
 }
 
+// heightmap sample at a canvas-px offset from this fragment (topo mode)
+float hgt(vec2 opx) {
+  bool o;
+  vec2 dem = vec2(opx.x + u_shear * opx.y, -opx.y) / v_scale; // px -> em
+  float d2 = field(v_em + dem, v_px + opx, o);
+  float sd2 = u_outline > 0.0 ? abs(d2) - u_outline : d2;
+  float bw = u_bevel / v_scale;
+  return smoothstep(bw, -bw, sd2);
+}
+
 void main() {
   bool own;
   float d = field(v_em, v_px, own);   // em units; skeleton offset already applied
   // ---- shade stage (effects here only change how the field becomes color) ----
-  float aa = 0.75 / v_scale;          // ~0.75px smoothing, in em
   float sd = u_outline > 0.0 ? abs(d) - u_outline : d;
+  // smin/wobble flatten the field gradient, so a fixed field-space AA band
+  // smears across >1px on screen. Normalize by the actual screen-space
+  // gradient: sdpx is true signed pixels near the zero contour. Only edge
+  // alphas use it — glow falloff and the topo ramp keep the raw field (far
+  // from the contour the local gradient lies, e.g. on equidistant ridges).
+  vec2 gsd = vec2(dFdx(sd), dFdy(sd));
+  float gm = max(length(gsd), 1e-5);
+  float sdpx = sd / gm;
   float alpha;
   vec3 col;
   if (u_topo == 1) {
-    // heightmap = render intensity: ramps 0->1 across a bevel of half-width
-    // u_bevel px, flat plateau everywhere inside. Lit relief only — no glyph
-    // color; silhouette keeps crisp standard AA at the bevel's outer base.
+    // Heightmap emboss. h = render intensity (0 flat outside, 1 flat plateau,
+    // ramp across +-u_bevel px). Gradient by difference of offset height
+    // samples (DoG); shade = dot(gradient, light angle) — angle only, no
+    // distance term. Flat areas (g = 0) are untouched by the light.
     float bw = u_bevel / v_scale;     // em
-    float hpx = 1.5 * u_bevel;        // plateau height (px) — slope stays ~1.5:2
-    alpha = smoothstep(aa, -aa, sd - bw);
-    float t = clamp((bw - sd) / (2.0 * bw), 0.0, 1.0);
-    vec2 g2 = vec2(dFdx(sd), -dFdy(sd));            // canvas space (y-down), em/px
-    vec3 n = normalize(vec3(4.5 * v_scale * t * (1.0 - t) * g2, 1.0));
-    vec3 L = u_lightMouse == 1
-      ? normalize(vec3(u_mouse - v_px, u_lmz))
-      : normalize(u_light);
-    float dif = clamp(dot(n, L), 0.0, 1.0);
-    float spec = pow(clamp(dot(n, normalize(L + vec3(0, 0, 1))), 0.0, 1.0), 32.0);
-    col = (u_tcol * (0.28 + 0.82 * dif) + u_scol * spec * 0.5) * alpha;
-    if (alpha < 1.0) {
-      // cast shadow: step toward the light at plateau height; if the ray hits
-      // the mesa, this background pixel is leeward. Reach capped for grazing light.
-      vec2 ldir = L.xy / max(L.z, 0.45);            // px sideways per px of height
-      float sh = 0.0;
-      bool o2;
-      for (int i = 1; i <= 2; i++) {
-        float h = hpx * 0.5 * float(i);
-        vec2 opx = ldir * h;
-        vec2 dem = vec2(opx.x + u_shear * opx.y, -opx.y) / v_scale; // px -> em
-        float d2 = field(v_em + dem, v_px + opx, o2);
-        float sd2 = u_outline > 0.0 ? abs(d2) - u_outline : d2;
-        float lim = -bw * (float(i) - 1.0);         // footprint shrinks with height
-        float soft = max(aa, 0.35 * h / v_scale);   // higher blocker = softer edge
-        sh = max(sh, smoothstep(soft, -soft, sd2 - lim));
-      }
-      float shA = 0.55 * sh * (1.0 - alpha);
-      col += u_shcol * shA;
-      alpha += shA;
+    alpha = smoothstep(0.75, -0.75, (sd - bw) / gm); // crisp AA at the bevel base
+    float hC = smoothstep(bw, -bw, sd);             // this pixel's height
+    float e = u_bevel;                              // sample offset (px)
+    vec2 g = 0.5 * vec2(hgt(vec2(e, 0.0)) - hgt(vec2(-e, 0.0)),
+                        hgt(vec2(0.0, e)) - hgt(vec2(0.0, -e)));
+    vec2 Ldir = u_lightMouse == 1
+      ? normalize(u_mouse - v_px)
+      : normalize(u_light.xy);
+    float s = dot(-g, Ldir) * 2.2;                  // + = slope faces the light
+    vec3 base = mix(u_tcol, u_scol, clamp(s, 0.0, 1.0) * 0.9);
+    base = mix(base, u_shcol, clamp(-s, 0.0, 1.0) * 0.85);
+    float sh = 0.0;
+    if (u_shlen > 0.0) {
+      // cast shadow: march toward the light; anything taller on the way
+      // shades this pixel. Plateau (hC = 1) can't be shadowed by equal height.
+      for (int j = 1; j <= 4; j++)
+        sh = max(sh, hgt(Ldir * u_shlen * 0.25 * float(j)));
+      sh *= 0.55 * (1.0 - hC);
     }
+    base = mix(base, u_shcol, sh);                  // shadow on the slopes
+    col = base * alpha + u_shcol * sh * (1.0 - alpha); // and on the bg beyond
+    alpha = alpha + sh * (1.0 - alpha);
   } else {
-    alpha = smoothstep(aa, -aa, sd);
+    alpha = smoothstep(0.75, -0.75, sdpx);
     col = (u_outline > 0.0 ? u_ocol : u_fill) * alpha;
   }
   if (u_glow > 0.0) {
@@ -293,7 +302,7 @@ export class SdfTextRenderer {
     for (let i = 1; i <= 5; i++) gl.vertexAttribDivisor(i, 1);
     this.u = {};
     for (const n of ["u_view", "u_pad", "u_shear", "u_font", "u_mode", "u_weight", "u_outline", "u_glow", "u_fill", "u_ocol", "u_gcol",
-      "u_smink", "u_topo", "u_lightMouse", "u_light", "u_mouse", "u_lmz", "u_time", "u_wobble", "u_bevel", "u_tcol", "u_scol", "u_shcol"])
+      "u_smink", "u_topo", "u_lightMouse", "u_light", "u_mouse", "u_shlen", "u_time", "u_wobble", "u_bevel", "u_tcol", "u_scol", "u_shcol"])
       this.u[n] = gl.getUniformLocation(prog, n);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
@@ -353,13 +362,13 @@ export class SdfTextRenderer {
     const outline = opts.outline ?? 0;
     const glow = opts.glow ?? 0;
     const clump = opts.clump ?? 0, wobble = opts.wobble ?? 0;
-    const bevel = opts.bevel ?? 0.75;   // px
-    // topo quads must also hold the bevel base + the longest cast shadow
-    // (reach <= 2.2 * height = 2.2 * 1.5 * bevel px), converted at the
-    // smallest glyph size in this draw
+    const bevel = opts.bevel ?? 0.75;      // px
+    const shadowLen = opts.shadow ?? 12;   // px
+    // topo quads must also hold the bevel base + the cast shadow reach,
+    // converted at the smallest glyph size in this draw
     const minSize = opts.topo ? Math.min(...runs.map((r) => r.size)) : 1;
     const pad = weight + outline + (glow > 0 ? 0.22 : 0.03) + 0.06
-      + wobble * 1.6 + clump * 0.5 + (opts.topo ? (bevel * 4.5) / minSize : 0);
+      + wobble * 1.6 + clump * 0.5 + (opts.topo ? (bevel + shadowLen + 2) / minSize : 0);
     const { data, count } = this.layout(runs);
     const c = gl.canvas;
     gl.viewport(0, 0, c.width, c.height);
@@ -391,7 +400,7 @@ export class SdfTextRenderer {
     gl.uniform1i(this.u.u_lightMouse, opts.mouseLight ? 1 : 0);
     gl.uniform3fv(this.u.u_light, opts.light || [-0.55, -0.7, 0.62]);
     gl.uniform2fv(this.u.u_mouse, opts.mouse || [0, 0]);
-    gl.uniform1f(this.u.u_lmz, opts.lightHeight ?? c.width * 0.25);
+    gl.uniform1f(this.u.u_shlen, opts.topo ? shadowLen : 0);
     gl.uniform1f(this.u.u_time, opts.time ?? 0);
     gl.uniform1f(this.u.u_wobble, wobble);
     gl.uniform1f(this.u.u_bevel, bevel);

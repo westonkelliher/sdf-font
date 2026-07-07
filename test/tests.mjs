@@ -13,7 +13,8 @@ export async function runTests(font, theme, buildFont, SdfTextRenderer) {
       { bg: opts.bg || [0, 0, 0], fill: [1, 1, 1], weight: opts.weight ?? font.metrics.weight,
         outline: opts.outline ?? 0, glow: 0, shear: opts.shear ?? 0, merge: opts.merge ?? false,
         clump: opts.clump ?? 0, wobble: opts.wobble ?? 0, bevel: opts.bevel ?? 0.75,
-        topo: opts.topo ?? false, mouseLight: opts.mouseLight ?? false, mouse: opts.mouse,
+        shadow: opts.shadow ?? 0, topo: opts.topo ?? false,
+        mouseLight: opts.mouseLight ?? false, mouse: opts.mouse,
         light: opts.light, time: opts.time ?? 0, tcol: opts.tcol });
     gl.readPixels(0, 0, SZ, SZ, gl.RGBA, gl.UNSIGNED_BYTE, buf);
     // stats (note: readPixels rows are bottom-up; flip y)
@@ -193,6 +194,21 @@ export async function runTests(font, theme, buildFont, SdfTextRenderer) {
   const c1 = render("oo", { size: 70, tracking: -0.05, merge: true, clump: 0.2 });
   check("clump_smin", c1.cov > c0.cov + 30, `min=${c0.cov} smin=${c1.cov}`);
 
+  // 11b. gradient-normalized AA: the clump bulge's soft edge band stays ~1px
+  // wide, like a plain hard-min edge (soft pixels per perimeter pixel)
+  const band = (r) => {
+    let soft = 0, per = 0;
+    for (let y = 1; y < SZ - 1; y++) for (let x = 1; x < SZ - 1; x++) {
+      const i = y * SZ + x;
+      if (r.red[i] > 20 && r.red[i] < 235) soft++;
+      if (r.inked[i] && !(r.inked[i - 1] && r.inked[i + 1] && r.inked[i - SZ] && r.inked[i + SZ])) per++;
+    }
+    return soft / Math.max(per, 1);
+  };
+  const b0 = band(c0), b1 = band(c1);
+  check("aa_band_1px", b1 < 2 && b1 < b0 * 1.35,
+    `plain=${b0.toFixed(2)} clump=${b1.toFixed(2)} soft-px per edge-px`);
+
   // masks shared by the topo checks: flat 'O' core (plateau) and rim (bevel zone)
   const flat = render("O");
   const core = new Uint8Array(SZ * SZ);
@@ -212,7 +228,8 @@ export async function runTests(font, theme, buildFont, SdfTextRenderer) {
   let dilN = 0;
   for (let i = 0; i < SZ * SZ; i++) dilN += dilL[i];
   const cxL = (flatL.bbox[0] + flatL.bbox[2]) / 2;
-  const topoL = render("l", { topo: true, tcol: [1, 1, 1], bevel: BV });
+  const GRAY = [0.5, 0.5, 0.5]; // base relief mid-gray: emboss pushes both ways from it
+  const topoL = render("l", { topo: true, tcol: GRAY, bevel: BV });
   const pS = maskStats(topoL.red, platL);
   // vertical stem: the light's x-component lights the left flank, darkens the
   // right — split the bevel band by x only (y-position says nothing about the
@@ -224,13 +241,14 @@ export async function runTests(font, theme, buildFont, SdfTextRenderer) {
     else if (dx > 3) { eS += topoL.red[i]; eN++; }
   }
   const rimAsym = wS / Math.max(wN, 1) - eS / Math.max(eN, 1);
-  check("topo_mesa", pS.n > 60 && pS.std < 8 && rimAsym > 40 &&
-    Math.abs(topoL.cov - dilN) < dilN * 0.15,
-    `plateau n=${pS.n} std=${pS.std.toFixed(1)} rimAsym=${rimAsym.toFixed(1)} cov=${topoL.cov} vs dil=${dilN}`);
+  // flat = untouched by light: plateau must sit exactly at the base gray
+  check("topo_mesa", pS.n > 60 && pS.std < 6 && Math.abs(pS.mean - 127.5) < 8 &&
+    rimAsym > 40 && Math.abs(topoL.cov - dilN) < dilN * 0.15,
+    `plateau n=${pS.n} mean=${pS.mean.toFixed(0)} std=${pS.std.toFixed(1)} rimAsym=${rimAsym.toFixed(1)} cov=${topoL.cov} vs dil=${dilN}`);
 
   // 13. bevel width: wider bevel = wider sloped band (pixels off the plateau shade)
   const slopeN = (b) => {
-    const r = render("O", { topo: true, tcol: [1, 1, 1], bevel: b });
+    const r = render("O", { topo: true, tcol: GRAY, bevel: b });
     const pm = maskStats(r.red, plateau).mean;
     let n = 0;
     for (let i = 0; i < SZ * SZ; i++) if (r.inked[i] && Math.abs(r.red[i] - pm) > 25) n++;
@@ -240,7 +258,7 @@ export async function runTests(font, theme, buildFont, SdfTextRenderer) {
   check("bevel_width", s5 > s075 * 1.5 && s075 > 30, `bevel0.75=${s075}px bevel5=${s5}px`);
 
   // 14. mouse light: opposite mouse positions flip the rim shading
-  const lit = (mx) => render("O", { topo: true, tcol: [1, 1, 1], mouseLight: true, mouse: [mx, PY] });
+  const lit = (mx) => render("O", { topo: true, tcol: GRAY, mouseLight: true, mouse: [mx, PY] });
   const La = lit(0), Lb = lit(SZ);
   let ldiff = 0, ln = 0;
   for (let i = 0; i < SZ * SZ; i++) if (rim[i]) { ldiff += Math.abs(La.red[i] - Lb.red[i]); ln++; }
@@ -249,7 +267,7 @@ export async function runTests(font, theme, buildFont, SdfTextRenderer) {
   // 15. cast shadow: on a gray bg, dark pixels (shadow + dark flank) pile up on
   // the side away from the light, and flip with it ('l' again: convex)
   const darkSides = (light) => {
-    const r = render("l", { topo: true, tcol: [1, 1, 1], bevel: 6, bg: [0.6, 0.6, 0.6], light });
+    const r = render("l", { topo: true, tcol: GRAY, bevel: 4, shadow: 20, bg: [0.6, 0.6, 0.6], light });
     let left = 0, right = 0;
     for (let i = 0; i < SZ * SZ; i++) if (r.red[i] < 110) {
       const dx = i % SZ - cxL;
