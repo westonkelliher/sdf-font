@@ -9,9 +9,9 @@ export async function runTests(font, theme, buildFont, SdfTextRenderer) {
   const buf = new Uint8Array(SZ * SZ * 4);
 
   function render(ch, opts = {}) {
-    R.draw([{ text: ch, x: PX, y: PY, size: opts.size || GS }],
+    R.draw([{ text: ch, x: PX, y: PY, size: opts.size || GS, tracking: opts.tracking || 0 }],
       { bg: [0, 0, 0], fill: [1, 1, 1], weight: opts.weight ?? font.metrics.weight,
-        outline: opts.outline ?? 0, glow: 0, shear: opts.shear ?? 0 });
+        outline: opts.outline ?? 0, glow: 0, shear: opts.shear ?? 0, perRow: opts.perRow ?? false });
     gl.readPixels(0, 0, SZ, SZ, gl.RGBA, gl.UNSIGNED_BYTE, buf);
     // stats (note: readPixels rows are bottom-up; flip y)
     let cov = 0, minx = SZ, miny = SZ, maxx = -1, maxy = -1, cx = 0, cyTop = 0, nTop = 0, cyBot = 0, nBot = 0;
@@ -138,6 +138,20 @@ export async function runTests(font, theme, buildFont, SdfTextRenderer) {
   // 8. kerning shortens problem pairs
   const kerned = R.measure("To", 100), unkerned = R.measure("T", 100) + R.measure("o", 100);
   check("kerning", kerned < unkerned - 3, `To=${kerned.toFixed(1)} vs T+o=${unkerned.toFixed(1)}`);
+
+  // 9. per-row instancing renders the same ink as per-glyph (non-overlapping text)
+  const pgA = render("nx", { size: 70 });
+  const prA = render("nx", { size: 70, perRow: true });
+  let diff9 = 0;
+  for (let i = 0; i < SZ * SZ; i++) if (pgA.inked[i] !== prA.inked[i]) diff9++;
+  check("perrow_matches_perglyph", diff9 < pgA.cov * 0.03, `cov=${pgA.cov} diffpx=${diff9}`);
+
+  // 10. per-row union: overlapping outlines merge (interior arcs vanish → less ink)
+  const ov = { outline: 0.012, tracking: -0.3, size: 70 };
+  const sep = render("oo", ov);
+  const uni = render("oo", { ...ov, perRow: true });
+  check("perrow_outline_union", uni.cov < sep.cov * 0.97 && uni.cov > 100,
+    `perglyph=${sep.cov} perrow=${uni.cov}`);
 
   res.glyphCount = chars.length;
   return res;

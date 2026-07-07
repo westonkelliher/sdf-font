@@ -29,6 +29,7 @@
     <label>glow <span id="v-glow"></span><input id="glow" type="range" min="0" max="1" step="0.01" value="0" /></label>
     <label>italic <span id="v-shear"></span><input id="shear" type="range" min="-0.3" max="0.3" step="0.01" value="0" /></label>
     <label>size <span id="v-size"></span><input id="size" type="range" min="10" max="160" step="1" value="46" /></label>
+    <label><input id="perRow" type="checkbox" /> one instance per row<br /><span style="float:none">(SDF union — outlines merge)</span></label>
     <div class="note">Every glyph is a skeleton of line segments and quadratic béziers; the letterform is the set of points within <i>weight</i> of the skeleton. One shader, resolution-independent, variable weight for free.</div>
   </div>
   <div id="stage"><canvas id="cv"></canvas></div>
@@ -49,6 +50,9 @@ for (const k of Object.keys(params)) {
   const el = document.getElementById(k);
   el.addEventListener("input", () => { params[k] = +el.value; render(); });
 }
+params.perRow = false;
+const perRowEl = document.getElementById("perRow");
+perRowEl.addEventListener("input", () => { params.perRow = perRowEl.checked; render(); });
 
 const UC = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 const LC = "abcdefghijklmnopqrstuvwxyz";
@@ -94,10 +98,11 @@ function render() {
   const sc = (r) => ({ ...r, x: r.x * dpr, y: r.y * dpr, size: r.size * dpr });
   const scaled = runs.map(sc);
   // header in accent color, weight fixed; body follows sliders
-  R.draw(scaled.slice(0, 1), { weight: 0.052, fill: theme.accent.rgb, shear: params.shear });
-  R.draw(scaled.slice(1), { clear: false, weight: params.weight, outline: params.outline, glow: params.glow, shear: params.shear });
-  for (const f of fx) R.draw(f.runs.map(sc), { clear: false, ...f.opts });
-  for (const k of Object.keys(params))
+  const pr = params.perRow;
+  R.draw(scaled.slice(0, 1), { weight: 0.052, fill: theme.accent.rgb, shear: params.shear, perRow: pr });
+  R.draw(scaled.slice(1), { clear: false, weight: params.weight, outline: params.outline, glow: params.glow, shear: params.shear, perRow: pr });
+  for (const f of fx) R.draw(f.runs.map(sc), { clear: false, perRow: pr, ...f.opts });
+  for (const k of ["weight", "outline", "glow", "shear", "size"])
     document.getElementById("v-" + k).textContent = params[k];
 }
 window.addEventListener("resize", render);

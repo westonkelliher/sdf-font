@@ -28,6 +28,8 @@ void main() {
 const FS = `#version 300 es
 precision highp float;
 uniform sampler2D u_font;
+uniform sampler2D u_rows;  // per-row glyph table: (primOff, primCount, dxEm, dyEm)
+uniform int u_mode;        // 0 = instance per glyph, 1 = instance per row
 uniform float u_weight;    // half stroke width (em)
 uniform float u_outline;   // outline half width (em); 0 = fill
 uniform float u_glow;      // glow strength 0..1
@@ -76,8 +78,7 @@ vec2 sdBez(vec2 pos, vec2 A, vec2 B, vec2 C) { // A start, B control, C end
   return vec2(bestD, bestT);
 }
 
-float glyphDist(vec2 p) {
-  int off = int(v_prim.x), n = int(v_prim.y);
+float glyphDist(vec2 p, int off, int n) {
   float d = 1e9;
   for (int i = 0; i < n; i++) {
     vec4 t0 = fetch((off + i) * 3);
@@ -100,7 +101,18 @@ float glyphDist(vec2 p) {
 }
 
 void main() {
-  float d = glyphDist(v_em);          // em units; skeleton offset already applied
+  float d;                            // em units; skeleton offset already applied
+  if (u_mode == 1) {
+    // union all glyphs of the row: each glyph keeps its own cuts, then min
+    int roff = int(v_prim.x), rn = int(v_prim.y);
+    d = 1e9;
+    for (int i = 0; i < rn; i++) {
+      vec4 g = texelFetch(u_rows, ivec2((roff + i) % ${TEXW}, (roff + i) / ${TEXW}), 0);
+      d = min(d, glyphDist(v_em - g.zw, int(g.x), int(g.y)));
+    }
+  } else {
+    d = glyphDist(v_em, int(v_prim.x), int(v_prim.y));
+  }
   float aa = 0.75 / v_scale;          // ~0.75px smoothing, in em
   vec3 col = vec3(0.0);
   float alpha = 0.0;
@@ -178,6 +190,12 @@ export class SdfTextRenderer {
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, TEXW, built.rows, 0, gl.RGBA, gl.FLOAT, built.data);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    // per-row glyph table texture (uploaded per draw in row mode)
+    this.rowTex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, this.rowTex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, 1, 1, 0, gl.RGBA, gl.FLOAT, new Float32Array(4));
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
     // unit quad
     const quad = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, quad);
@@ -194,14 +212,17 @@ export class SdfTextRenderer {
     gl.vertexAttribPointer(3, 2, gl.FLOAT, false, 36, 28);
     for (let i = 1; i <= 3; i++) gl.vertexAttribDivisor(i, 1);
     this.u = {};
-    for (const n of ["u_view", "u_pad", "u_shear", "u_font", "u_weight", "u_outline", "u_glow", "u_fill", "u_ocol", "u_gcol"])
+    for (const n of ["u_view", "u_pad", "u_shear", "u_font", "u_rows", "u_mode", "u_weight", "u_outline", "u_glow", "u_fill", "u_ocol", "u_gcol"])
       this.u[n] = gl.getUniformLocation(prog, n);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
   }
 
-  // layout text; returns Float32Array of instances (9 floats each) + count
-  layout(runs) {
+  // layout text; returns Float32Array of instances (9 floats each) + count.
+  // perRow: one instance per line; instances point into a row glyph table
+  // (4 floats per glyph: primOff, primCount, dxEm, dyEm) returned as `rows`.
+  layout(runs, perRow = false) {
+    if (perRow) return this.layoutRows(runs);
     // runs: [{text, x, y, size, tracking?}]  y = baseline of first line (px)
     const m = this.built.metrics;
     const out = [];
@@ -222,6 +243,36 @@ export class SdfTextRenderer {
     return { data: new Float32Array(out), count: out.length / 9 };
   }
 
+  layoutRows(runs) {
+    const m = this.built.metrics;
+    const inst = [], rows = [];
+    for (const r of runs) {
+      let px = r.x, py = r.y, prev = "", line = null;
+      const tr = r.tracking || 0;
+      const flush = () => {
+        if (line) inst.push(line.ox, line.oy, r.size, line.x0, line.y0, line.x1, line.y1, line.off, line.n);
+        line = null;
+      };
+      for (const ch of r.text) {
+        if (ch === "\n") { flush(); px = r.x; py += (r.lineHeight || m.linegap) * r.size; prev = ""; continue; }
+        if (ch === " ") { px += m.space * r.size; prev = ""; continue; }
+        const gi = this.built.table[ch];
+        if (!gi) { px += m.space * r.size; prev = ""; continue; }
+        px += (this.built.kern[prev + ch] || 0) * r.size;
+        if (!line) line = { ox: px, oy: py, off: rows.length / 4, n: 0, x0: 9, y0: 9, x1: -9, y1: -9 };
+        const dx = (px - line.ox) / r.size, dy = (line.oy - py) / r.size; // em, y-up
+        rows.push(gi.off, gi.count, dx, dy);
+        line.n++;
+        line.x0 = Math.min(line.x0, gi.bbox[0] + dx); line.x1 = Math.max(line.x1, gi.bbox[2] + dx);
+        line.y0 = Math.min(line.y0, gi.bbox[1] + dy); line.y1 = Math.max(line.y1, gi.bbox[3] + dy);
+        px += (gi.adv + tr) * r.size;
+        prev = ch;
+      }
+      flush();
+    }
+    return { data: new Float32Array(inst), count: inst.length / 9, rows: new Float32Array(rows) };
+  }
+
   measure(text, size, tracking = 0) {
     const m = this.built.metrics;
     let w = 0, prev = "";
@@ -234,7 +285,8 @@ export class SdfTextRenderer {
 
   draw(runs, opts = {}) {
     const gl = this.gl, t = this.theme;
-    const { data, count } = this.layout(runs);
+    const perRow = !!opts.perRow;
+    const { data, count, rows } = this.layout(runs, perRow);
     const c = gl.canvas;
     gl.viewport(0, 0, c.width, c.height);
     if (opts.clear !== false) {
@@ -247,6 +299,16 @@ export class SdfTextRenderer {
     gl.bindVertexArray(this.vao);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.inst);
     gl.bufferData(gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, this.rowTex);
+    if (perRow && rows.length) {
+      const h = Math.ceil(rows.length / 4 / TEXW);
+      const rdata = new Float32Array(TEXW * h * 4);
+      rdata.set(rows);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, TEXW, h, 0, gl.RGBA, gl.FLOAT, rdata);
+    }
+    gl.uniform1i(this.u.u_rows, 1);
+    gl.uniform1i(this.u.u_mode, perRow ? 1 : 0);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.tex);
     gl.uniform1i(this.u.u_font, 0);
