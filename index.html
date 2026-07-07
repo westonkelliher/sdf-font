@@ -33,8 +33,9 @@
     <label>clump <span id="v-clump"></span><input id="clump" type="range" min="0" max="0.3" step="0.005" value="0" /></label>
     <label>wobble <span id="v-wobble"></span><input id="wobble" type="range" min="0" max="0.05" step="0.001" value="0" /></label>
     <label><input id="merge" type="checkbox" /> merge neighbors<br /><span style="float:none">(SDF union of overlapping glyphs; clump needs this)</span></label>
-    <label><input id="topo" type="checkbox" /> topography<br /><span style="float:none">(intensity as heightmap: lit mesa + cast shadow)</span></label>
+    <label><input id="topo" type="checkbox" /> topography<br /><span style="float:none">(intensity as heightmap: DoG emboss + cast shadow)</span></label>
     <label style="padding-left:18px">bevel px <span id="v-bevel"></span><input id="bevel" type="range" min="0.5" max="8" step="0.25" value="0.75" /></label>
+    <label style="padding-left:18px">shadow px <span id="v-shadow"></span><input id="shadow" type="range" min="0" max="40" step="1" value="12" /></label>
     <label style="padding-left:18px"><input id="mouseLight" type="checkbox" /> mouse light</label>
     <div class="note">Every glyph is a skeleton of line segments and quadratic béziers; the letterform is the set of points within <i>weight</i> of the skeleton. One shader, resolution-independent, variable weight for free.</div>
   </div>
@@ -51,7 +52,7 @@ const built = buildFont(font);
 const cv = document.getElementById("cv");
 const R = new SdfTextRenderer(cv, built, theme);
 
-const params = { weight: 0.045, outline: 0, glow: 0, shear: 0, size: 46, spacing: 0, clump: 0, wobble: 0, bevel: 0.75 };
+const params = { weight: 0.045, outline: 0, glow: 0, shear: 0, size: 46, spacing: 0, clump: 0, wobble: 0, bevel: 0.75, shadow: 12 };
 for (const k of Object.keys(params)) {
   const el = document.getElementById(k);
   el.addEventListener("input", () => { params[k] = +el.value; kick(); });
@@ -130,13 +131,13 @@ function render() {
   // header in accent color, weight fixed; body follows sliders.
   // shared = stackable effects, applied to every draw
   const shared = { merge: params.merge, shear: params.shear,
-    clump: params.clump, wobble: params.wobble, bevel: params.bevel,
+    clump: params.clump, wobble: params.wobble, bevel: params.bevel, shadow: params.shadow,
     topo: params.topo, mouseLight: params.mouseLight, mouse,
     time: (performance.now() - t0) / 1000 };
   R.draw(scaled.slice(0, 1), { ...shared, weight: 0.052, fill: theme.accent.rgb });
   R.draw(scaled.slice(1), { ...shared, clear: false, weight: params.weight, outline: params.outline, glow: params.glow });
   for (const f of fx) R.draw(f.runs.map(sc), { ...shared, clear: false, ...f.opts });
-  for (const k of ["weight", "outline", "glow", "shear", "size", "spacing", "clump", "wobble", "bevel"])
+  for (const k of ["weight", "outline", "glow", "shear", "size", "spacing", "clump", "wobble", "bevel", "shadow"])
     document.getElementById("v-" + k).textContent = params[k];
 }
 window.addEventListener("resize", kick);
