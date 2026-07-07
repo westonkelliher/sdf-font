@@ -35,7 +35,7 @@
     <label><input id="merge" type="checkbox" /> merge neighbors<br /><span style="float:none">(SDF union of overlapping glyphs; clump needs this)</span></label>
     <label><input id="topo" type="checkbox" /> topography<br /><span style="float:none">(intensity as heightmap: DoG emboss + cast shadow)</span></label>
     <label style="padding-left:18px">bevel px <span id="v-bevel"></span><input id="bevel" type="range" min="0.5" max="8" step="0.25" value="0.75" /></label>
-    <label style="padding-left:18px">shadow px <span id="v-shadow"></span><input id="shadow" type="range" min="0" max="40" step="1" value="12" /></label>
+    <label style="padding-left:18px">shadow px <span id="v-shadow"></span><input id="shadow" type="range" min="0" max="40" step="0.5" value="2" /></label>
     <label style="padding-left:18px"><input id="mouseLight" type="checkbox" /> mouse light</label>
     <div class="note">Every glyph is a skeleton of line segments and quadratic béziers; the letterform is the set of points within <i>weight</i> of the skeleton. One shader, resolution-independent, variable weight for free.</div>
   </div>
@@ -52,7 +52,7 @@ const built = buildFont(font);
 const cv = document.getElementById("cv");
 const R = new SdfTextRenderer(cv, built, theme);
 
-const params = { weight: 0.045, outline: 0, glow: 0, shear: 0, size: 46, spacing: 0, clump: 0, wobble: 0, bevel: 0.75, shadow: 12 };
+const params = { weight: 0.045, outline: 0, glow: 0, shear: 0, size: 46, spacing: 0, clump: 0, wobble: 0, bevel: 0.75, shadow: 2 };
 for (const k of Object.keys(params)) {
   const el = document.getElementById(k);
   el.addEventListener("input", () => { params[k] = +el.value; kick(); });

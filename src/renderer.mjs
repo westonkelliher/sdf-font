@@ -365,7 +365,7 @@ export class SdfTextRenderer {
     const glow = opts.glow ?? 0;
     const clump = opts.clump ?? 0, wobble = opts.wobble ?? 0;
     const bevel = opts.bevel ?? 0.75;      // px
-    const shadowLen = opts.shadow ?? 12;   // px
+    const shadowLen = opts.shadow ?? 2;    // px
     // topo quads must also hold the bevel base + the cast shadow reach,
     // converted at the smallest glyph size in this draw
     const minSize = opts.topo ? Math.min(...runs.map((r) => r.size)) : 1;
